@@ -2,6 +2,7 @@ import { prisma } from '@/lib/prisma'
 import { jsonError, jsonOk, parseJsonBody, serverError } from '@/lib/api-response'
 import { requireAdmin } from '@/lib/require-admin'
 import { archiveOrDeleteIfUsed } from '@/lib/archive-or-delete'
+import { isValidCapacity } from '@/lib/capacity'
 
 type RouteContext = { params: Promise<{ id: string }> }
 
@@ -10,31 +11,52 @@ function parseId(id: string) {
   return Number.isInteger(n) && n > 0 ? n : null
 }
 
-// admin-only: rename a room, recolor it, or restore an archived one
+// admin-only: rename a room, recolor it, change its capacity, or restore an archived one.
+// Capacity changes are written to RoomCapacityChange (who, when, from → to).
 export async function PATCH(request: Request, context: RouteContext) {
   const params = await context.params
-  const { error } = await requireAdmin()
+  const { dbUser, error } = await requireAdmin()
   if (error) return error
 
   const roomId = parseId(params.id)
   if (!roomId) return jsonError('Invalid room id')
 
-  const body = await parseJsonBody<{ name?: string; color?: string | null; isActive?: boolean }>(request)
+  const body = await parseJsonBody<{
+    name?: string
+    color?: string | null
+    isActive?: boolean
+    capacity?: number | null
+  }>(request)
   if (body?.name != null && !body.name.trim()) {
     return jsonError('Room name cannot be empty')
+  }
+  if (body?.capacity !== undefined && !isValidCapacity(body.capacity)) {
+    return jsonError('Capacity must be a whole number of at least 1')
   }
 
   const existing = await prisma.room.findUnique({ where: { id: roomId } })
   if (!existing) return jsonError('Room not found', 404)
 
+  const newCapacity = body?.capacity === undefined ? existing.capacity : body.capacity
+  const capacityChanged = newCapacity !== existing.capacity
+
   try {
-    const updated = await prisma.room.update({
-      where: { id: roomId },
-      data: {
-        ...(body?.name != null && { name: body.name.trim() }),
-        ...(body?.color !== undefined && { color: body.color?.trim() || null }),
-        ...(body?.isActive !== undefined && { isActive: body.isActive }),
-      },
+    const updated = await prisma.$transaction(async (tx) => {
+      const row = await tx.room.update({
+        where: { id: roomId },
+        data: {
+          ...(body?.name != null && { name: body.name.trim() }),
+          ...(body?.color !== undefined && { color: body.color?.trim() || null }),
+          ...(body?.isActive !== undefined && { isActive: body.isActive }),
+          ...(capacityChanged && { capacity: newCapacity }),
+        },
+      })
+      if (capacityChanged) {
+        await tx.roomCapacityChange.create({
+          data: { roomId, oldCapacity: existing.capacity, newCapacity, changedById: dbUser.id },
+        })
+      }
+      return row
     })
     return jsonOk(updated)
   } catch (e) {

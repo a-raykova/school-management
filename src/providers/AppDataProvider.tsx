@@ -24,6 +24,7 @@ import type {
 import { computeRooms } from '@/utils/rooms'
 import { createClient } from '@/lib/supabase/client'
 import { ACCOUNT_DEACTIVATED } from '@/constants'
+import { useRouter } from 'next/navigation'
 
 interface AppDataContextValue {
   user: CurrentUser | null
@@ -69,14 +70,19 @@ interface AppDataContextValue {
     },
   ) => Promise<void>
   handleDeleteTeacher: (id: number) => Promise<void>
-  handleAddRoom: (name: string, color?: string | null) => Promise<void>
-  handleUpdateRoom: (id: number, changes: { name?: string; color?: string | null; isActive?: boolean }) => Promise<void>
+  handleAddRoom: (name: string, color?: string | null, capacity?: number | null) => Promise<void>
+  handleUpdateRoom: (
+    id: number,
+    changes: { name?: string; color?: string | null; isActive?: boolean; capacity?: number | null },
+  ) => Promise<void>
   handleDeleteRoom: (id: number) => Promise<void>
 }
 
 const AppDataContext = createContext<AppDataContextValue | null>(null)
 
 export function AppDataProvider({ children }: { children: ReactNode }) {
+  const router = useRouter()
+
   const [schedule, setSchedule] = useState<ScheduleEntry[]>([])
   const [announcements, setAnnouncements] = useState<Announcement[]>([])
   const [user, setUser] = useState<CurrentUser | null>(null)
@@ -132,7 +138,7 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
       } catch (e) {
         if (e instanceof Error && e.message === ACCOUNT_DEACTIVATED) {
           await createClient().auth.signOut()
-          window.location.href = '/sign-in'
+          router.replace('/sign-in')
           return
         }
         
@@ -146,7 +152,7 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
     return () => {
       cancelled = true
     }
-  }, [])
+  }, [router])
 
   useEffect(() => {
     const recompute = () => setRooms(computeRooms(schedule, dbRooms))
@@ -261,17 +267,18 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
       }
     })
   
-  const handleAddRoom = (name: string, color?: string | null) =>
-    runMutation(async () => {
-      const created = await api.createRoom(name, color)
+    // throwing variants: the room modal shows the error (e.g. invalid capacity)
+  const handleAddRoom = (name: string, color?: string | null, capacity?: number | null) =>
+    runMutationThrowing(async () => {
+      const created = await api.createRoom(name, color, capacity)
       setDbRooms((prev) => [...prev, created])
     })
 
   const handleUpdateRoom = (
     id: number,
-    changes: { name?: string; color?: string | null; isActive?: boolean },
+    changes: { name?: string; color?: string | null; isActive?: boolean; capacity?: number | null },
   ) =>
-    runMutation(async () => {
+    runMutationThrowing(async () => {
       const updated = await api.updateRoom(id, changes)
       setDbRooms((prev) => prev.map((r) => (r.id === id ? updated : r)))
     })

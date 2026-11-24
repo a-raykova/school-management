@@ -116,3 +116,12 @@ export interface TeacherHonorarium {
   rate: number | null           // €/hour, null = not set yet
   total: number | null          // workedOvertimeHours * rate, null if rate not set
 }
+
+// one entry in a room's capacity history
+export interface RoomCapacityChange {
+  id: number
+  oldCapacity: number | null
+  newCapacity: number | null
+  changedBy: string | null
+  createdAt: string // ISO date-time
+}

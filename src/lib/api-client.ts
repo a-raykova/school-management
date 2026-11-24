@@ -7,6 +7,7 @@ import type {
   ScheduleEntry,
   Student,
   TeacherOption,
+  RoomCapacityChange,
 } from '@/types'
 import type { ScheduleCreateInput } from '@/lib/mappers'
 
@@ -75,22 +76,22 @@ export function updateTeacherRate(id: number, honorariumRate: number | null) {
   return updateTeacher(id, { honorariumRate })
 }
 
-export type DbRoom = { id: number; name: string; color: string | null; isActive: boolean }
+export type DbRoom = { id: number; name: string; color: string | null; isActive: boolean; capacity: number | null }
 
 export function fetchRooms() {
   return request<DbRoom[]>('/api/rooms')
 }
 
-export function createRoom(name: string, color?: string | null) {
+export function createRoom(name: string, color?: string | null, capacity?: number | null) {
   return request<DbRoom>('/api/rooms', {
     method: 'POST',
-    body: JSON.stringify({ name, color }),
+    body: JSON.stringify({ name, color, capacity }),
   })
 }
 
 export function updateRoom(
   id: number,
-  changes: { name?: string; color?: string | null; isActive?: boolean },
+  changes: { name?: string; color?: string | null; isActive?: boolean; capacity?: number | null },
 ) {
   return request<DbRoom>(`/api/rooms/${id}`, {
     method: 'PATCH',
@@ -103,6 +104,10 @@ export function deleteRoom(id: number) {
     | { deleted: true }
     | { deleted: false; archived: true; room: DbRoom; classCount: number }
   >(`/api/rooms/${id}`, { method: 'DELETE' })
+}
+
+export function fetchRoomCapacityHistory(id: number) {
+  return request<RoomCapacityChange[]>(`/api/rooms/${id}/history`)
 }
 
 export function createScheduleEntry(entry: ScheduleCreateInput) {
