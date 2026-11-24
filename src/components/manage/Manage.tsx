@@ -4,8 +4,10 @@ import { RowActions } from './RowActions'
 import { FormError } from './FormError'
 
 import { useState } from 'react'
-import { ScheduleEntry, TeacherOption } from '@/types'
+import { ScheduleEntry, TeacherOption, RoomCapacityChange } from '@/types'
 import type { DbRoom } from '@/lib/api-client'
+import { fetchRoomCapacityHistory } from '@/lib/api-client'
+import { formatCapacity, formatHistoryDate } from '@/utils/history'
 import Card, { CardHeader } from '@/components/layout/Card'
 import Modal, { ModalFooter } from '@/components/layout/Modal'
 import { inputCls, labelCls } from '@/constants'
@@ -25,14 +27,17 @@ function TabBar({ active, onChange }: { active: ManageTab; onChange: (t: ManageT
   )
 }
 
-const blankRoomForm = { name: '', color: '#3b82f6' }
+const blankRoomForm = { name: '', color: '#3b82f6', capacity: '' }
 const blankTeacherForm = { firstName: '', lastName: '', email: '', subtitle: '' }
 
 interface ManageProps {
   schedule: ScheduleEntry[]
   rooms: DbRoom[]
-  onAddRoom: (name: string, color?: string | null) => Promise<void>
-  onUpdateRoom: (id: number, changes: { name?: string; color?: string | null; isActive?: boolean }) => Promise<void>
+  onAddRoom: (name: string, color?: string | null, capacity?: number | null) => Promise<void>
+  onUpdateRoom: (
+    id: number,
+    changes: { name?: string; color?: string | null; isActive?: boolean; capacity?: number | null },
+  ) => Promise<void>
   onDeleteRoom: (id: number) => Promise<void>
   teachers: TeacherOption[]
   onAddTeacher: (input: {
@@ -87,27 +92,59 @@ export default function Manage({
 
   const openEdit = (room: DbRoom) => {
     setEditRoom(room)
-    setForm({ name: room.name, color: room.color ?? '#3b82f6' })
+    setForm({ name: room.name, color: room.color ?? '#3b82f6', capacity: room.capacity?.toString() ?? '' })
     setNameError(null)
     setModalOpen(true)
   }
 
   const closeModal = () => { setModalOpen(false); setEditRoom(null) }
 
-  const handleSave = async () => {
+    const handleSave = async () => {
     if (!form.name.trim()) { setNameError('Room name is required'); return }
+
+    // empty = no limit; otherwise a whole number >= 1
+    const capacityText = form.capacity.trim()
+    const capacity = capacityText === '' ? null : Number(capacityText)
+    if (capacity !== null && (!Number.isInteger(capacity) || capacity < 1)) {
+      setNameError('Capacity must be a whole number of at least 1 (or empty for no limit)')
+      return
+    }
+
     setSaving(true)
     try {
       if (editRoom) {
-        await onUpdateRoom(editRoom.id, { name: form.name.trim(), color: form.color })
+        await onUpdateRoom(editRoom.id, { name: form.name.trim(), color: form.color, capacity })
       } else {
-        await onAddRoom(form.name.trim(), form.color)
+        await onAddRoom(form.name.trim(), form.color, capacity)
       }
       closeModal()
+    } catch (e) {
+      setNameError(e instanceof Error ? e.message : 'Failed to save room')
     } finally {
       setSaving(false)
     }
   }
+
+  // --- room capacity history ---
+  const [historyRoom, setHistoryRoom] = useState<DbRoom | null>(null)
+  const [roomHistory, setRoomHistory] = useState<RoomCapacityChange[]>([])
+  const [roomHistoryLoading, setRoomHistoryLoading] = useState(false)
+  const [roomHistoryError, setRoomHistoryError] = useState<string | null>(null)
+
+  const openRoomHistory = async (room: DbRoom) => {
+    setHistoryRoom(room)
+    setRoomHistory([])
+    setRoomHistoryError(null)
+    setRoomHistoryLoading(true)
+    try {
+      setRoomHistory(await fetchRoomCapacityHistory(room.id))
+    } catch (e) {
+      setRoomHistoryError(e instanceof Error ? e.message : 'Failed to load history')
+    } finally {
+      setRoomHistoryLoading(false)
+    }
+  }
+  
 
   const handleDelete = async (room: DbRoom) => {
     const count = roomClassCount(room.name)
@@ -118,7 +155,9 @@ export default function Manage({
     await onDeleteRoom(room.id)
   }
 
-  const handleRestore = (room: DbRoom) => onUpdateRoom(room.id, { isActive: true })
+  const handleRestore = (room: DbRoom) =>
+    onUpdateRoom(room.id, { isActive: true })
+      .catch(e => alert(e instanceof Error ? e.message : 'Failed to restore room'))
 
   // --- teachers state ---
   const [teacherModalOpen, setTeacherModalOpen] = useState(false)
@@ -278,6 +317,7 @@ export default function Manage({
                 <thead>
                   <tr className="text-left text-[11px] text-gray-400 uppercase tracking-wider">
                     <th className="pb-2 font-medium">Room</th>
+                    <th className="pb-2 font-medium">Capacity</th>
                     <th className="pb-2 font-medium">Classes</th>
                     <th className="pb-2 font-medium">Status</th>
                     <th className="pb-2 font-medium text-right">Actions</th>
@@ -297,6 +337,9 @@ export default function Manage({
                             <span className="font-medium text-gray-800">{room.name}</span>
                           </div>
                         </td>
+                        <td className="py-2.5 text-gray-600">
+                          {room.capacity ?? <span className="text-gray-400 italic">not set</span>}
+                        </td>
                         <td className="py-2.5 text-gray-600">{count}</td>
                         <td className="py-2.5">
                           <StatusBadge active={room.isActive} />
@@ -305,6 +348,7 @@ export default function Manage({
                           <RowActions
                             isActive={room.isActive}
                             onEdit={() => openEdit(room)}
+                            onHistory={() => openRoomHistory(room)}
                             onDeleteOrRestore={() => room.isActive ? handleDelete(room) : handleRestore(room)}
                           />
                         </td>
@@ -332,6 +376,18 @@ export default function Manage({
             />
           </div>
           <div>
+            <label className={labelCls}>Capacity (children)</label>
+            <input
+              type="number"
+              min={1}
+              step={1}
+              value={form.capacity}
+              onChange={e => { setForm({ ...form, capacity: e.target.value }); setNameError(null) }}
+              placeholder="empty = no limit"
+              className={inputCls}
+            />
+          </div>
+          <div>
             <label className={labelCls}>Color</label>
             <input
               type="color"
@@ -343,6 +399,42 @@ export default function Manage({
         </div>
           {nameError && <FormError message={nameError} />}
         <ModalFooter onCancel={closeModal} onConfirm={handleSave} confirmLabel={saving ? 'Saving…' : (editRoom ? 'Save changes' : 'Add room')} />
+      </Modal>
+
+      {/* Room capacity history modal */}
+      <Modal
+        isOpen={historyRoom !== null}
+        onClose={() => setHistoryRoom(null)}
+        title={historyRoom ? `Capacity history – ${historyRoom.name}` : ''}
+      >
+        {roomHistoryLoading ? (
+          <p className="text-[12px] text-gray-400">Loading…</p>
+        ) : roomHistoryError ? (
+          <FormError message={roomHistoryError} />
+        ) : roomHistory.length === 0 ? (
+          <p className="text-[12px] text-gray-400 italic">No capacity changes yet.</p>
+        ) : (
+          <ul className="max-h-[50vh] overflow-y-auto divide-y divide-gray-100">
+            {roomHistory.map(h => (
+              <li key={h.id} className="py-2">
+                <div className="text-[12.5px] text-gray-800">
+                  {formatCapacity(h.oldCapacity)} → <span className="font-medium">{formatCapacity(h.newCapacity)}</span>
+                </div>
+                <div className="text-[11px] text-gray-400">
+                  {formatHistoryDate(h.createdAt)} · {h.changedBy ?? 'unknown user'}
+                </div>
+              </li>
+            ))}
+          </ul>
+        )}
+        <div className="flex justify-end mt-3.5">
+          <button
+            onClick={() => setHistoryRoom(null)}
+            className="px-3.5 py-1.5 border border-gray-200 rounded-lg text-[12px] text-gray-700 hover:bg-gray-50 transition-colors"
+          >
+            Close
+          </button>
+        </div>
       </Modal>
 
       {/* Teacher modal */}

@@ -16,7 +16,8 @@ import type {
   ScheduleEntry,
   Student,
   UserRole,
-  TeacherOption
+  TeacherOption,
+  RoomCapacityChange,
 } from '@/types'
 
 const WEEKDAY_TO_UI: Record<Weekday, string> = {
@@ -251,5 +252,21 @@ export function toTeacherOption(row: {
         : typeof row.honorariumRate === 'number'
           ? row.honorariumRate
           : row.honorariumRate.toNumber(),
+  }
+}
+
+export function toRoomCapacityChange(row: {
+  id: number
+  oldCapacity: number | null
+  newCapacity: number | null
+  createdAt: Date
+  changedBy: { firstName: string; lastName: string } | null
+}): RoomCapacityChange {
+  return {
+    id: row.id,
+    oldCapacity: row.oldCapacity,
+    newCapacity: row.newCapacity,
+    changedBy: row.changedBy ? fullName(row.changedBy.firstName, row.changedBy.lastName) : null,
+    createdAt: row.createdAt.toISOString(),
   }
 }

@@ -1,4 +1,10 @@
 # Changelog
+## [1.4.0] – 2026-11-23
+### Added
+- Room capacity (max children) in Manage → Rooms: field in the room form, new "Capacity" column
+- Capacity history per room (who, when, from → to), opened with the new "History" button
+### Fixed
+- A failed room restore now shows an error instead of failing silently
 
 ## [1.3.0] – 2026-11-17
 ### Added (database)
