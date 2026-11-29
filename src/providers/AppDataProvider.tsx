@@ -9,7 +9,7 @@ import {
   type ReactNode,
 } from 'react'
 import type { ScheduleCreateInput } from '@/lib/mappers'
-import type { DbRoom } from '@/lib/api-client'
+import type { DbRoom, GroupInput, GroupUpdate } from '@/lib/api-client'
 import * as api from '@/lib/api-client'
 import type {
   Announcement,
@@ -20,6 +20,7 @@ import type {
   ScheduleEntry,
   Student,
   TeacherOption,
+  Group,
 } from '@/types'
 import { computeRooms } from '@/utils/rooms'
 import { createClient } from '@/lib/supabase/client'
@@ -36,6 +37,7 @@ interface AppDataContextValue {
   rooms: ReturnType<typeof computeRooms>
   dbRooms: DbRoom[]
   teachersList: TeacherOption[]
+  groups: Group[]
   loading: boolean
   error: string | null
   handleAddSchedule: (entry: ScheduleCreateInput) => Promise<void>
@@ -76,6 +78,9 @@ interface AppDataContextValue {
     changes: { name?: string; color?: string | null; isActive?: boolean; capacity?: number | null },
   ) => Promise<void>
   handleDeleteRoom: (id: number) => Promise<void>
+  handleAddGroup: (input: GroupInput) => Promise<void>
+  handleUpdateGroup: (id: number, changes: GroupUpdate) => Promise<void>
+  handleDeleteGroup: (id: number) => Promise<void>
 }
 
 const AppDataContext = createContext<AppDataContextValue | null>(null)
@@ -95,6 +100,7 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
   const [rooms, setRooms] = useState(() => computeRooms([], []))
   const [dbRooms, setDbRooms] = useState<DbRoom[]>([])
   const [teachersList, setTeachersList] = useState<TeacherOption[]>([])
+  const [groups, setGroups] = useState<Group[]>([])
 
   const refreshAnnouncements = useCallback(async () => {
     const data = await api.fetchAnnouncements()
@@ -112,17 +118,19 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
         if (cancelled) return
         setUser(currentUser)
 
-        const [scheduleData, announcementsData, teachers, roomsData] = await Promise.all([
+        const [scheduleData, announcementsData, teachers, roomsData, groupsData] = await Promise.all([
           api.fetchSchedule(),
           api.fetchAnnouncements(),
           api.fetchTeachers(),
           api.fetchRooms(),
+          api.fetchGroups(), //admin: all groups, teacher: only their own
         ])
         if (cancelled) return
         setSchedule(scheduleData)
         setAnnouncements(announcementsData)
         setTeachersList(teachers)
         setDbRooms(roomsData)
+        setGroups(groupsData)
 
         if (currentUser.role === 'admin') {
           const [studentsData, paymentsData, feesData] = await Promise.all([
@@ -293,6 +301,29 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
       }
     })
 
+    // throwing variants: the group modal shows the error (e.g. duplicate name)
+  const handleAddGroup = (input: GroupInput) =>
+    runMutationThrowing(async () => {
+      const created = await api.createGroup(input)
+      setGroups((prev) => [...prev, created].sort((a, b) => a.name.localeCompare(b.name)))
+    })
+
+  const handleUpdateGroup = (id: number, changes: GroupUpdate) =>
+    runMutationThrowing(async () => {
+      const updated = await api.updateGroup(id, changes)
+      setGroups((prev) => prev.map((g) => (g.id === id ? updated : g)))
+    })
+
+  const handleDeleteGroup = (id: number) =>
+    runMutation(async () => {
+      const result = await api.deleteGroup(id)
+      if (result.deleted) {
+        setGroups((prev) => prev.filter((g) => g.id !== id))
+      } else {
+        setGroups((prev) => prev.map((g) => (g.id === id ? result.group : g)))
+      }
+    })
+
   const value: AppDataContextValue = {
     user,
     schedule,
@@ -303,6 +334,7 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
     rooms,
     dbRooms,
     teachersList,
+    groups,
     loading,
     error,
     handleAddSchedule,
@@ -319,6 +351,9 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
     handleAddTeacher,
     handleUpdateTeacher,
     handleDeleteTeacher,
+    handleAddGroup,
+    handleUpdateGroup,
+    handleDeleteGroup,
   }
 
   return <AppDataContext.Provider value={value}>{children}</AppDataContext.Provider>

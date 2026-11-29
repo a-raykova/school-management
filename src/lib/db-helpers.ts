@@ -19,6 +19,14 @@ export const scheduleInclude = {
   exceptions: true,
 } as const
 
+// what every group query loads: the teacher's name for the table and the history
+// (a function, so more can be added later without touching the callers)
+export function groupInclude() {
+  return {
+    teacher: { select: { firstName: true, lastName: true } },
+  } as const
+}
+
 //връща null ако няма преподавател с роля TEACHER - не използван в момента
 export async function findTeacherById(teacherId: number) {
   if (!Number.isInteger(teacherId) || teacherId <= 0) return null;

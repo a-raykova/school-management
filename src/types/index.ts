@@ -20,6 +20,7 @@ export type NavPage =
   | 'announcements'
   | 'profile'
   | 'manage'
+  | 'groups'
 
 export interface Room {
   id: number
@@ -122,6 +123,28 @@ export interface RoomCapacityChange {
   id: number
   oldCapacity: number | null
   newCapacity: number | null
+  changedBy: string | null
+  createdAt: string // ISO date-time
+}
+
+// a group of children taught together by one teacher
+export interface Group {
+  id: number
+  name: string
+  studentCount: number
+  teacherId: number
+  teacherName: string
+  isActive: boolean
+}
+
+export type GroupChangeAction = 'created' | 'updated' | 'archived' | 'restored'
+
+// one entry in a group's edit history
+export interface GroupChange {
+  id: number
+  action: GroupChangeAction
+  /** field -> { from, to }, values are already human-readable */
+  changes: Record<string, { from: string | number | null; to: string | number | null }>
   changedBy: string | null
   createdAt: string // ISO date-time
 }
