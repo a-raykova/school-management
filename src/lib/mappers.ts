@@ -3,6 +3,7 @@ import type {
   PaymentMethod as PrismaPaymentMethod,
   PaymentSchedule as PrismaPaymentSchedule,
   UserRole as PrismaUserRole,
+  GroupChangeAction as PrismaGroupChangeAction,
   Weekday,
 } from '@/generated/prisma/client'
 import type {
@@ -18,6 +19,9 @@ import type {
   UserRole,
   TeacherOption,
   RoomCapacityChange,
+  Group,
+  GroupChange,
+  GroupChangeAction,
 } from '@/types'
 
 const WEEKDAY_TO_UI: Record<Weekday, string> = {
@@ -266,6 +270,47 @@ export function toRoomCapacityChange(row: {
     id: row.id,
     oldCapacity: row.oldCapacity,
     newCapacity: row.newCapacity,
+    changedBy: row.changedBy ? fullName(row.changedBy.firstName, row.changedBy.lastName) : null,
+    createdAt: row.createdAt.toISOString(),
+  }
+}
+
+export function toGroup(row: {
+  id: number
+  name: string
+  studentCount: number
+  teacherId: number
+  isActive: boolean
+  teacher: { firstName: string; lastName: string }
+}): Group {
+  return {
+    id: row.id,
+    name: row.name,
+    studentCount: row.studentCount,
+    teacherId: row.teacherId,
+    teacherName: fullName(row.teacher.firstName, row.teacher.lastName),
+    isActive: row.isActive,
+  }
+}
+
+const GROUP_ACTION_TO_UI: Record<PrismaGroupChangeAction, GroupChangeAction> = {
+  CREATED: 'created',
+  UPDATED: 'updated',
+  ARCHIVED: 'archived',
+  RESTORED: 'restored',
+}
+
+export function toGroupChange(row: {
+  id: number
+  action: PrismaGroupChangeAction
+  changes: unknown
+  createdAt: Date
+  changedBy: { firstName: string; lastName: string } | null
+}): GroupChange {
+  return {
+    id: row.id,
+    action: GROUP_ACTION_TO_UI[row.action],
+    changes: (row.changes ?? {}) as GroupChange['changes'],
     changedBy: row.changedBy ? fullName(row.changedBy.firstName, row.changedBy.lastName) : null,
     createdAt: row.createdAt.toISOString(),
   }

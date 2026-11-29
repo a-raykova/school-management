@@ -1,4 +1,12 @@
 # Changelog
+## [1.5.0] – 2026-11-29
+### Added
+- Groups page (admin only): create, edit, archive/delete groups (name, teacher, number of children)
+- Group edit history (who, when, from → to), opened with the "History" button
+- GET /api/groups: admins get all groups, teachers only their own (for "Add class" later)
+### Fixed
+- Deleting a teacher who leads a group archives them instead of failing
+
 ## [1.4.0] – 2026-11-23
 ### Added
 - Room capacity (max children) in Manage → Rooms: field in the room form, new "Capacity" column

@@ -8,6 +8,8 @@ import type {
   Student,
   TeacherOption,
   RoomCapacityChange,
+  Group,
+  GroupChange,
 } from '@/types'
 import type { ScheduleCreateInput } from '@/lib/mappers'
 
@@ -108,6 +110,40 @@ export function deleteRoom(id: number) {
 
 export function fetchRoomCapacityHistory(id: number) {
   return request<RoomCapacityChange[]>(`/api/rooms/${id}/history`)
+}
+
+export type GroupInput = { name: string; teacherId: number; studentCount: number }
+
+/** extra options when editing a group */
+export type GroupUpdate = Partial<GroupInput> & { isActive?: boolean }
+
+export function fetchGroups() {
+  return request<Group[]>('/api/groups')
+}
+
+export function createGroup(input: GroupInput) {
+  return request<Group>('/api/groups', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  })
+}
+
+export function updateGroup(id: number, changes: GroupUpdate) {
+  return request<Group>(`/api/groups/${id}`, {
+    method: 'PATCH',
+    body: JSON.stringify(changes),
+  })
+}
+
+export function deleteGroup(id: number) {
+  return request<
+    | { deleted: true }
+    | { deleted: false; archived: true; group: Group; classCount: number }
+  >(`/api/groups/${id}`, { method: 'DELETE' })
+}
+
+export function fetchGroupHistory(id: number) {
+  return request<GroupChange[]>(`/api/groups/${id}/history`)
 }
 
 export function createScheduleEntry(entry: ScheduleCreateInput) {

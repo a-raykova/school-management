@@ -112,6 +112,18 @@ export async function DELETE(_request: Request, context: RouteContext) {
   })
   if (!existing) return jsonError('Teacher not found', 404)
 
+   // a teacher who leads a group or is/was a substitute can't be deleted
+  // (the database keeps those links) — archive them instead, like teachers with classes
+  const [groupCount, substitutionCount] = await Promise.all([
+    prisma.group.count({ where: { teacherId } }),
+    prisma.groupSubstitution.count({ where: { substituteId: teacherId } }),
+  ])
+  if (groupCount + substitutionCount > 0) {
+    const row = await prisma.user.update({ where: { id: teacherId }, data: { isActive: false }, select: teacherSelect })
+    const classCount = await prisma.scheduleEntry.count({ where: { teacherId } })
+    return jsonOk({ deleted: false, archived: true, teacher: toTeacherOption(row), classCount })
+  }
+
   const result = await archiveOrDeleteIfUsed({
     countWhere: { teacherId },
     deleteFn: () => prisma.user.delete({ where: { id: teacherId } }),

@@ -10,6 +10,7 @@ export const ROUTES: Record<NavPage, string> = {
   announcements: '/announcements',
   profile: '/profile',
   manage: '/manage',
+  groups: '/groups',
 }
 
 export function pathnameToNavPage(pathname: string): NavPage {
