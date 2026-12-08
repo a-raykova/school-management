@@ -17,6 +17,8 @@ export const scheduleInclude = {
   teacher: true,
   room: true,
   exceptions: true,
+  // group classes show the group's current name
+  group: { select: { name: true } },
 } as const
 
 // what every group query loads: the teacher's name for the table and the history
@@ -25,6 +27,11 @@ export function groupInclude() {
   return {
     teacher: { select: { firstName: true, lastName: true } },
   } as const
+}
+
+export async function findGroupById(groupId: number) {
+  if (!Number.isInteger(groupId) || groupId <= 0) return null
+  return prisma.group.findUnique({ where: { id: groupId }, include: groupInclude() })
 }
 
 //връща null ако няма преподавател с роля TEACHER - не използван в момента

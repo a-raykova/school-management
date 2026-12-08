@@ -153,6 +153,14 @@ export function createScheduleEntry(entry: ScheduleCreateInput) {
   })
 }
 
+/** the same class on several days at once; all or nothing */
+export function createScheduleEntries(entry: ScheduleCreateInput, days: { day: string; anchorDate: string }[]) {
+  return request<ScheduleEntry[]>('/api/schedule', {
+    method: 'POST',
+    body: JSON.stringify({ ...entry, days }),
+  })
+}
+
 export function updateScheduleEntry(id: number, entry: ScheduleCreateInput) {
   return request<ScheduleEntry>(`/api/schedule/${id}`, {
     method: 'PATCH',
@@ -161,7 +169,8 @@ export function updateScheduleEntry(id: number, entry: ScheduleCreateInput) {
 }
 
 export function deleteScheduleEntry(id: number) {
-  return request<{ ok: boolean }>(`/api/schedule/${id}`, { method: 'DELETE' })
+  // 'ended' = the class already took place, so it was stopped instead of deleted
+  return request<{ ok: boolean; result: 'deleted' | 'ended' }>(`/api/schedule/${id}`, { method: 'DELETE' })
 }
 
 export function addScheduleException(id: number, date: string) {

@@ -9,6 +9,7 @@ export default function SchedulePage() {
     user,
     teachersList,
     dbRooms,
+    groups,
     handleAddSchedule,
     handleRemoveSchedule,
     handleRemoveOccurrence,
@@ -27,6 +28,7 @@ export default function SchedulePage() {
       user={user}
       teachers={teachersList}
       rooms={dbRooms}
+      groups={groups}
     />
   )
 }

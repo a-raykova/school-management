@@ -1,8 +1,8 @@
 'use client'
 
 import { useState } from 'react'
-import type { Group, GroupChange, TeacherOption } from '@/types'
-import type { GroupInput, GroupUpdate } from '@/lib/api-client'
+import type { Group, GroupChange, ScheduleEntry, TeacherOption } from '@/types'
+import type { DbRoom, GroupInput, GroupUpdate } from '@/lib/api-client'
 import { fetchGroupHistory } from '@/lib/api-client'
 import Card, { CardHeader } from '@/components/layout/Card'
 import Modal, { ModalFooter } from '@/components/layout/Modal'
@@ -11,6 +11,8 @@ import { RowActions } from '@/components/manage/RowActions'
 import { FormError } from '@/components/manage/FormError'
 import { inputCls, labelCls } from '@/constants'
 import { formatHistoryDate } from '@/utils/history'
+import { roomFitsGroup } from '@/lib/capacity'
+import { toISO } from '@/utils/date'
 
 const blankForm = { name: '', teacherId: '', studentCount: '' }
 
@@ -31,6 +33,8 @@ const ACTION_LABELS: Record<GroupChange['action'], string> = {
 interface GroupsProps {
   groups: Group[]
   teachers: TeacherOption[]
+  schedule: ScheduleEntry[]
+  rooms: DbRoom[]
   onAddGroup: (input: GroupInput) => Promise<void>
   onUpdateGroup: (id: number, changes: GroupUpdate) => Promise<void>
   onDeleteGroup: (id: number) => Promise<void>
@@ -39,6 +43,8 @@ interface GroupsProps {
 export default function Groups({
   groups,
   teachers,
+  schedule,
+  rooms,
   onAddGroup,
   onUpdateGroup,
   onDeleteGroup,
@@ -55,6 +61,22 @@ export default function Groups({
   const [history, setHistory] = useState<GroupChange[]>([])
   const [historyLoading, setHistoryLoading] = useState(false)
   const [historyError, setHistoryError] = useState<string | null>(null)
+
+  const todayISO = toISO(new Date())
+
+  // classes that still run (an ended class only keeps its past dates)
+  const groupClasses = (groupId: number) =>
+    schedule.filter(e => e.groupId === groupId && !(e.endDate && e.endDate < todayISO))
+  // every class ever, ended ones included — these block deleting the group
+  const allGroupClasses = (groupId: number) => schedule.filter(e => e.groupId === groupId)
+
+  // classes of this group sitting in a room that is now too small
+  // (happens when the group grows or a room's capacity is lowered later)
+  const overCapacityCount = (group: Group) =>
+    groupClasses(group.id).filter(e => {
+      const room = rooms.find(r => r.name === e.room)
+      return room ? !roomFitsGroup(room.capacity, group.studentCount) : false
+    }).length
 
   const openAdd = () => {
     setEditGroup(null)
@@ -106,11 +128,11 @@ export default function Groups({
 
   // the server deletes the group if no class uses it, otherwise archives it
   const handleDelete = async (group: Group) => {
-    const ok = confirm(
-      `Delete "${group.name}"? Its edit history will be deleted too. ` +
-      `If a class uses this group, it will be archived instead, so the class keeps working.`,
-    )
-    if (!ok) return
+    const count = allGroupClasses(group.id).length
+    const warning = count > 0
+      ? `"${group.name}" is used by ${count} class${count === 1 ? '' : 'es'}. It can't be deleted, so it'll be archived instead — it'll disappear from new bookings but existing classes keep working. Continue?`
+      : `Delete "${group.name}"? Its edit history will be deleted too. This can't be undone.`
+    if (!confirm(warning)) return
     await onDeleteGroup(group.id)
   }
 
@@ -158,16 +180,27 @@ export default function Groups({
                   <th className="pb-2 font-medium">Group</th>
                   <th className="pb-2 font-medium">Teacher</th>
                   <th className="pb-2 font-medium">Children</th>
+                  <th className="pb-2 font-medium">Classes</th>
                   <th className="pb-2 font-medium">Status</th>
                   <th className="pb-2 font-medium text-right">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-gray-100">
-                {groups.map(group => (
+                {groups.map(group => {
+                  const overCap = overCapacityCount(group)
+                  return (
                   <tr key={group.id} className={!group.isActive ? 'opacity-50' : ''}>
-                    <td className="py-2.5 font-medium text-gray-800">{group.name}</td>
+                    <td className="py-2.5">
+                      <div className="font-medium text-gray-800">{group.name}</div>
+                      {overCap > 0 && (
+                        <div className="text-[11px] text-amber-700">
+                          ⚠ {overCap} class{overCap === 1 ? '' : 'es'} in a room that is too small
+                        </div>
+                      )}
+                    </td>
                     <td className="py-2.5 text-gray-600">{group.teacherName}</td>
                     <td className="py-2.5 text-gray-600">{group.studentCount}</td>
+                    <td className="py-2.5 text-gray-600">{groupClasses(group.id).length}</td>
                     <td className="py-2.5">
                       <StatusBadge active={group.isActive} />
                     </td>
@@ -180,7 +213,8 @@ export default function Groups({
                       />
                     </td>
                   </tr>
-                ))}
+                  )
+                })}
               </tbody>
             </table>
           </div>

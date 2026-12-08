@@ -47,6 +47,7 @@ export function entryOccursInWeek(entry: ScheduleEntry, weekStart: Date): boolea
 
   if (dayDate < anchor) return false
   if (dayDate < weekStart || dayDate > weekEnd) return false
+  if (entry.endDate && toISO(dayDate) > entry.endDate) return false
   if (entry.exceptions?.includes(toISO(dayDate))) return false
 
   if (entry.recurrence === 'once') {
@@ -63,4 +64,34 @@ export function entryOccursInWeek(entry: ScheduleEntry, weekStart: Date): boolea
     return Math.floor((anchor.getDate() - 1) / 7) === Math.floor((dayDate.getDate() - 1) / 7)
   }
   return false
+}
+
+/** 'YYYY-MM-DD' → local Date at midnight */
+export function parseISODate(iso: string): Date {
+  const [y, m, d] = iso.split('-').map(Number)
+  return new Date(y, m - 1, d)
+}
+
+/**
+ * First date on or after `fromISO` on which the class would occur, following its
+ * recurrence (cancelled dates are ignored). Returns an ISO date or null if the
+ * class never occurs again (one-off in the past, or past its end date).
+ */
+export function firstOccurrenceOnOrAfter(entry: ScheduleEntry, fromISO: string): string | null {
+  const plain: ScheduleEntry = { ...entry, exceptions: [] }
+  let week = getWeekStart(parseISODate(fromISO))
+  // monthly classes can skip up to ~5 weeks; a year is plenty
+  for (let i = 0; i < 60; i++) {
+    if (entryOccursInWeek(plain, week)) {
+      const iso = toISO(dateForDayInWeek(week, entry.day))
+      if (iso >= fromISO) return iso
+    }
+    week = addWeeks(week, 1)
+  }
+  return null
+}
+
+/** ISO date of the day before `iso` */
+export function dayBefore(iso: string): string {
+  return toISO(addDays(parseISODate(iso), -1))
 }

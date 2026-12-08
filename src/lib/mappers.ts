@@ -114,12 +114,17 @@ type ScheduleWithRelations = {
   room: { name: string }
   exceptions: { cancelledDate: Date }[]
   isOvertime: boolean
+  groupId: number | null
+  endDate: Date | null
+  group: { name: string } | null
 }
 
 export function toScheduleEntry(row: ScheduleWithRelations): ScheduleEntry {
   return {
     id: row.id,
-    subject: row.subject,
+    // for group classes always show the group's current name, so renaming
+    // a group renames its classes too.. old classes keep their free-text subject
+    subject: row.group?.name ?? row.subject,
     day: WEEKDAY_TO_UI[row.weekday],
     start: row.startTime,
     end: row.endTime,
@@ -132,6 +137,8 @@ export function toScheduleEntry(row: ScheduleWithRelations): ScheduleEntry {
     anchorDate: toIsoDate(row.anchorDate),
     exceptions: row.exceptions.map((e) => toIsoDate(e.cancelledDate)),
     isOvertime: row.isOvertime,
+    groupId: row.groupId,
+    endDate: row.endDate ? toIsoDate(row.endDate) : null,
   }
 }
 

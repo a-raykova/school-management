@@ -1,7 +1,8 @@
 'use client'
 
 import { useState, useMemo, useEffect } from 'react'
-import { ScheduleEntry, RecurrenceType, CurrentUser, TeacherOption } from '@/types'
+import { ScheduleEntry, RecurrenceType, CurrentUser, TeacherOption, Group } from '@/types'
+import { roomFitsGroup } from '@/lib/capacity'
 import Modal, { ModalFooter } from '@/components/layout/Modal'
 import { ALL_DAYS, DAY_SHORT, RECURRENCE_LABELS, inputCls, labelCls } from '@/constants'
 import { toISO } from '@/utils/date'
@@ -107,18 +108,21 @@ function TimeSelect({ value, onChange, className, min }: { value: string; onChan
  
 interface ScheduleProps {
   schedule: ScheduleEntry[]
-  onAdd: (entry: Omit<ScheduleEntry, 'id'>) => Promise<void>
+  onAdd: (entry: Omit<ScheduleEntry, 'id'>, days?: { day: string; anchorDate: string }[]) => Promise<void>
   onRemove: (id: number) => void
   onRemoveOccurrence: (id: number, date: string) => void 
   onEdit: (entry: ScheduleEntry) => Promise<void>
   user:     CurrentUser
   teachers: TeacherOption[]
-  rooms:    { id: number; name: string; color: string | null; isActive: boolean }[]
+  rooms:    { id: number; name: string; color: string | null; isActive: boolean; capacity: number | null }[]
+  /** admin: all groups, teacher: only their own (filtered by the API) */
+  groups:   Group[]
 }
 
 const blankForm = {
-  subject:    '',
-  day:        'Monday' as string,
+  groupId:    '' as string,   // '' = no group (only allowed when editing an old class)
+  subject:    '',             // kept only for old classes created before groups existed
+  days:       ['Monday'] as string[], // when editing there's always exactly one
   start:      '09:00',
   end:        '10:30',
   room:       '',
@@ -129,7 +133,7 @@ const blankForm = {
 
 /* ─────────────────────────── component ─────────────────────────── */
 
-export default function Schedule({ schedule, onAdd, onRemove, onRemoveOccurrence, onEdit, user, teachers, rooms }: ScheduleProps) {
+export default function Schedule({ schedule, onAdd, onRemove, onRemoveOccurrence, onEdit, user, teachers, rooms, groups }: ScheduleProps) {
   const today     = useMemo(() => { const d = new Date(); d.setHours(0, 0, 0, 0); return d }, [])
   const monthTabs = useMemo(() => getMonthTabs(today), [today])
 
@@ -199,19 +203,89 @@ export default function Schedule({ schedule, onAdd, onRemove, onRemoveOccurrence
       : `${sD} ${sM} – ${eD} ${eM} ${end.getFullYear()}`
   }, [weekStart])
 
+  /* ── group / room capacity helpers for the modal ── */
+  const selectedGroup = groups.find(g => String(g.id) === form.groupId) ?? null
+
+  // early warning in the modal: is this teacher already teaching at that time
+  // on that day (in the week on screen)? The server checks every week anyway.
+  const formTeacher = selectedGroup
+    ? (editEntry && editEntry.groupId === selectedGroup.id ? editEntry.teacher : selectedGroup.teacherName)
+    : (user.role === 'admin' ? form.teacher : `${user.firstName} ${user.lastName}`)
+  const teacherClash = (() => {
+    if (!modalOpen || !formTeacher || !form.start || !form.end || form.end <= form.start) return null
+    for (const day of form.days) {
+      const date = dateForDayInWeek(weekStart, day)
+      const entry = schedule.find(e =>
+        e.id !== editEntry?.id &&
+        e.day === day &&
+        e.start < form.end && e.end > form.start &&
+        entryOccursInWeek(e, weekStart) &&
+        e.teacher === formTeacher,
+      )
+      if (entry) return { entry, date }
+    }
+    return null
+  })()
+
+  // add: tick any number of days. edit: a class lives on one day, so ticking moves it
+  const toggleDay = (day: string) => {
+    if (editEntry) {
+      setForm({ ...form, days: [day] })
+    } else {
+      const days = form.days.includes(day) ? form.days.filter(d => d !== day) : [...form.days, day]
+      // keep Monday → Sunday order
+      setForm({ ...form, days: ALL_DAYS.filter(d => days.includes(d)) })
+    }
+    setRoomError(null)
+  }
+
+  // rooms offered in the modal: active rooms big enough for the selected group,
+  // plus the class's current room when editing (so the select never shows blank)
+  const roomOptions = rooms.filter(r =>
+    (r.isActive && (!selectedGroup || roomFitsGroup(r.capacity, selectedGroup.studentCount))) ||
+    r.name === form.room,
+  )
+  const selectedRoom = rooms.find(r => r.name === form.room) ?? null
+  const selectedRoomTooSmall =
+    !!selectedGroup && !!selectedRoom && !roomFitsGroup(selectedRoom.capacity, selectedGroup.studentCount)
+
+  const firstFittingRoom = (group: Group | null) =>
+    rooms.find(r => r.isActive && (!group || roomFitsGroup(r.capacity, group.studentCount)))?.name ?? ''
+
+  const handleGroupChange = (groupId: string) => {
+    const group = groups.find(g => String(g.id) === groupId) ?? null
+    const currentRoom = rooms.find(r => r.name === form.room)
+    const keepRoom = !!currentRoom && currentRoom.isActive &&
+      (!group || roomFitsGroup(currentRoom.capacity, group.studentCount))
+    setForm({
+      ...form,
+      groupId,
+      teacher: group?.teacherName ?? form.teacher,
+      room: keepRoom ? form.room : firstFittingRoom(group),
+    })
+    setRoomError(null)
+  }
+
   const openAdd = () => {
     setEditEntry(null)
-    const firstActiveRoom = rooms.find(r => r.isActive)?.name ?? ''
-    const firstActiveTeacher = teachers.find(t => t.isActive)?.name ?? ''
-    setForm({ ...blankForm, room: firstActiveRoom, teacher: user.role === 'admin' ? firstActiveTeacher : `${user.firstName} ${user.lastName}` })
+    const firstGroup = groups.find(g => g.isActive) ?? null
+    setForm({
+      ...blankForm,
+      groupId: firstGroup ? String(firstGroup.id) : '',
+      room:    firstFittingRoom(firstGroup),
+      teacher: firstGroup?.teacherName ?? (user.role === 'admin' ? '' : `${user.firstName} ${user.lastName}`),
+    })
+    setRoomError(null)
     setModalOpen(true)
   }
 
   const openEdit = (entry: ScheduleEntry) => {
     setEditEntry(entry)
+    setRoomError(null)
     setForm({
+      groupId:    entry.groupId != null ? String(entry.groupId) : '',
       subject:    entry.subject,
-      day:        entry.day,
+      days:       [entry.day],
       start:      entry.start,
       end:        entry.end,
       room:       entry.room,
@@ -224,19 +298,40 @@ export default function Schedule({ schedule, onAdd, onRemove, onRemoveOccurrence
 
   const closeModal = () => { setModalOpen(false); setEditEntry(null); setRoomError(null) }
 
+  // first date of a new class on `day`: that day in the week on screen, or, if it's
+  // already in the past, the next one (a class starting in the past would count as
+  // already-worked hours)
+  const firstDateFrom = (day: string) => {
+    const date = dateForDayInWeek(weekStart, day)
+    const today = new Date(); today.setHours(0, 0, 0, 0)
+    while (date < today) date.setDate(date.getDate() + 7)
+    return toISO(date)
+  }
+
   const handleSave = async () => {
-    if (!form.subject.trim()) return
+    // old classes (created before groups) may be saved without a group; new ones may not
+    const isLegacyEdit = !!editEntry && editEntry.groupId === null && form.groupId === ''
+    if (!selectedGroup && !isLegacyEdit) { setRoomError('Please choose a group'); return }
+    if (!form.room) { setRoomError('No room is big enough for this group'); return }
+    if (form.days.length === 0) { setRoomError('Please tick at least one day'); return }
+    if (selectedRoomTooSmall) {
+      setRoomError(`"${selectedRoom!.name}" fits ${selectedRoom!.capacity} children, but the group has ${selectedGroup!.studentCount}. Please choose another room.`)
+      return
+    }
 
     const [sh, sm] = form.start.split(':').map(Number)
     const [eh, em] = form.end.split(':').map(Number)
     const durationH = Math.max(0.5, (eh * 60 + em - sh * 60 - sm) / 60)
 
-    const teacher =
-      user.role === 'admin' ? form.teacher : `${user.firstName} ${user.lastName}`
+    // the group decides the teacher and the subject (the server enforces this too)
+    const teacher = selectedGroup
+      ? (editEntry && editEntry.groupId === selectedGroup.id ? editEntry.teacher : selectedGroup.teacherName)
+      : (user.role === 'admin' ? form.teacher : `${user.firstName} ${user.lastName}`)
 
     const base = {
-      subject: form.subject.trim(),
-      day: form.day,
+      groupId: selectedGroup?.id ?? null,
+      subject: selectedGroup?.name ?? form.subject.trim(),
+      day: form.days[0],
       start: form.start,
       end: form.end,
       duration: durationH,
@@ -244,17 +339,19 @@ export default function Schedule({ schedule, onAdd, onRemove, onRemoveOccurrence
       teacher,
       color: rooms.find(r => r.name === form.room)?.color ?? '#3b82f6',
       recurrence: form.recurrence,
-      anchorDate: editEntry?.anchorDate ?? toISO(dateForDayInWeek(weekStart, form.day)),
+      anchorDate: editEntry?.anchorDate ?? firstDateFrom(form.days[0]),
       isOvertime: form.isOvertime,
     }
 
     setRoomError(null)
+    if (teacherClash) return // the warning is already shown
 
     try {
       if (editEntry) {
         await onEdit({ ...base, id: editEntry.id })
       } else {
-        await onAdd(base)
+        // one class per ticked day, each starting on that day of the week on screen
+        await onAdd(base, form.days.map(day => ({ day, anchorDate: firstDateFrom(day) })))
       }
       closeModal()
     } catch (e) {
@@ -370,6 +467,7 @@ export default function Schedule({ schedule, onAdd, onRemove, onRemoveOccurrence
                       <EventChip
                         key={entry.id}
                         entry={entry}
+                        date={date}
                         canEdit={canEdit(entry, date)}
                         locked={user.role !== 'admin' && isEditLocked(entry, date, getWeekStart(date), now)} 
                         onEdit={() => openEdit(entry)}
@@ -388,20 +486,63 @@ export default function Schedule({ schedule, onAdd, onRemove, onRemoveOccurrence
       <Modal isOpen={modalOpen} onClose={closeModal} title={editEntry ? 'Edit class' : 'Add class to schedule'}>
         <div className="space-y-3">
           <div>
-            <label className={labelCls}>Subject / Title</label>
-            <input
-              type="text"
-              value={form.subject}
-              onChange={e => setForm({ ...form, subject: e.target.value })}
-              placeholder="e.g. Advanced English B2"
-              className={inputCls}
-            />
+            <label className={labelCls}>Subject / Group</label>
+            {groups.filter(g => g.isActive).length === 0 && form.groupId === '' && !editEntry ? (
+              <p className="text-[12px] text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
+                {user.role === 'admin'
+                  ? 'There are no groups yet. Create one in the Groups section first.'
+                  : 'You have no groups yet. Ask an admin to create one for you.'}
+              </p>
+            ) : (
+              <select value={form.groupId} onChange={e => handleGroupChange(e.target.value)} className={inputCls}>
+                {form.groupId === '' && (
+                  <option value="">
+                    {editEntry?.groupId === null ? `${form.subject} (no group)` : 'Choose a group'}
+                  </option>
+                )}
+                {groups
+                  .filter(g => g.isActive || String(g.id) === form.groupId)
+                  .map(g => (
+                    <option key={g.id} value={g.id}>
+                      {g.name} · {g.studentCount} children{!g.isActive ? ' (archived)' : ''}
+                    </option>
+                  ))}
+              </select>
+            )}
           </div>
           <div>
-            <label className={labelCls}>Day of week</label>
-            <select value={form.day} onChange={e => { setForm({ ...form, day:  e.target.value }); setRoomError(null) }} className={inputCls}>
-              {ALL_DAYS.map(d => <option key={d}>{d}</option>)}
-            </select>
+            <label className={labelCls}>{editEntry ? 'Day of week' : 'Days of week'}</label>
+            <div className="flex flex-wrap gap-1.5">
+              {ALL_DAYS.map(d => {
+                const checked = form.days.includes(d)
+                return (
+                  <label
+                    key={d}
+                    className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-[12px] cursor-pointer select-none transition-colors ${
+                      checked ? 'bg-blue-50 border-blue-300 text-blue-800' : 'border-gray-200 text-gray-600 hover:bg-gray-50'
+                    }`}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={() => toggleDay(d)}
+                      className="accent-blue-600"
+                    />
+                    {d.slice(0, 3)}
+                  </label>
+                )
+              })}
+            </div>
+            {!editEntry && form.days.length > 1 && (
+              <p className="text-[11px] text-gray-500 mt-1">
+                {form.days.length} classes will be created – one for each ticked day.
+              </p>
+            )}
+            {editEntry && (
+              <p className="text-[11px] text-gray-400 mt-1">
+                Ticking another day moves this class. To add more days, create a new class.
+              </p>
+            )}
           </div>
           <div className="flex flex-col gap-2">
             <div>
@@ -415,19 +556,39 @@ export default function Schedule({ schedule, onAdd, onRemove, onRemoveOccurrence
           </div>
           <div>
             <label className={labelCls}>Room</label>
-            <select value={form.room} onChange={e => { setForm({ ...form, room: e.target.value }); setRoomError(null) }} className={inputCls}>
-              {rooms
-                .filter(r => r.isActive || r.name === form.room)
-                .map(r => (
-                  <option key={r.name} value={r.name}>
-                    {r.name}{!r.isActive ? ' (archived)' : ''}
-                  </option>
-                ))}
-            </select>
+            {roomOptions.length === 0 ? (
+              <p className="text-[12px] text-red-700 bg-red-50 border border-red-200 rounded-lg px-3 py-2">
+                No room is big enough for {selectedGroup ? `${selectedGroup.studentCount} children` : 'this group'}.
+              </p>
+            ) : (
+              <select value={form.room} onChange={e => { setForm({ ...form, room: e.target.value }); setRoomError(null) }} className={inputCls}>
+                {form.room === '' && <option value="" disabled>Choose a room</option>}
+                {roomOptions.map(r => {
+                  const tooSmall = !!selectedGroup && !roomFitsGroup(r.capacity, selectedGroup.studentCount)
+                  return (
+                    <option key={r.name} value={r.name}>
+                      {r.name} · {r.capacity != null ? `capacity ${r.capacity}` : 'no capacity set'}
+                      {!r.isActive ? ' (archived)' : ''}{tooSmall ? ' (too small)' : ''}
+                    </option>
+                  )
+                })}
+              </select>
+            )}
+            {selectedRoom && (
+              <p className={`mt-1 text-[11px] ${selectedRoomTooSmall ? 'text-red-600' : 'text-gray-500'}`}>
+                Room capacity: {selectedRoom.capacity ?? 'not set'}
+                {selectedGroup && ` · Group: ${selectedGroup.studentCount} children`}
+              </p>
+            )}
           </div>
           <div>
             <label className={labelCls}>Teacher</label>
-            {user.role === 'admin' ? (
+            {selectedGroup ? (
+              // the group decides the teacher (an existing class of the same group keeps its own)
+              <div className={`${inputCls} bg-gray-50 text-gray-500 cursor-not-allowed`}>
+                {editEntry && editEntry.groupId === selectedGroup.id ? editEntry.teacher : selectedGroup.teacherName}
+              </div>
+            ) : user.role === 'admin' ? (
               <select value={form.teacher} onChange={e => setForm({ ...form, teacher: e.target.value })} className={inputCls}>
                 {teachers
                   .filter(t => t.isActive || t.name === form.teacher)
@@ -451,7 +612,9 @@ export default function Schedule({ schedule, onAdd, onRemove, onRemoveOccurrence
               ))}
             </select>
           </div>
-          <label className="flex items-start gap-2.5 px-3 py-2.5 rounded-lg bg-amber-50 border border-amber-200 cursor-pointer">
+{/* overtime is paid as honorarium, so only an admin sets it */}
+          {user.role === 'admin' && (
+                    <label className="flex items-start gap-2.5 px-3 py-2.5 rounded-lg bg-amber-50 border border-amber-200 cursor-pointer">
             <input
               type="checkbox"
               checked={form.isOvertime}
@@ -464,7 +627,19 @@ export default function Schedule({ schedule, onAdd, onRemove, onRemoveOccurrence
               </span>
             </span>
           </label>
+          )}
         </div>
+        {teacherClash && !roomError && (
+          <div className="flex items-start mt-4 gap-2 px-3 py-2.5 rounded-lg bg-red-50 border border-red-200 text-red-700">
+            <span className="text-[13px] shrink-0">⚠️</span>
+            <span className="text-[12px] leading-snug">
+              {formTeacher} already has a class at this time on{' '}
+              {teacherClash.date.toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}:{' '}
+              &quot;{teacherClash.entry.subject}&quot; {teacherClash.entry.start}–{teacherClash.entry.end} ({teacherClash.entry.room}).
+              Choose another time.
+            </span>
+          </div>
+        )}
         {roomError && (
           <div className="flex items-start mt-4 gap-2 px-3 py-2.5 rounded-lg bg-red-50 border border-red-200 text-red-700">
             <span className="text-[13px] shrink-0">⚠️</span>
@@ -525,12 +700,14 @@ export default function Schedule({ schedule, onAdd, onRemove, onRemoveOccurrence
 
 function EventChip({
   entry,
+  date,
   onEdit,
   onDelete,
   canEdit,
   locked,
 }: {
   entry:    ScheduleEntry
+  date:     Date
   onEdit:   () => void
   onDelete: () => void
   canEdit:  boolean

@@ -1,10 +1,13 @@
 import { prisma } from '@/lib/prisma'
-import { jsonError, jsonOk, parseJsonBody } from '@/lib/api-response'
+import { jsonError, jsonOk, parseJsonBody, serverError } from '@/lib/api-response'
 import { scheduleInclude } from '@/lib/db-helpers'
 import { toScheduleEntry } from '@/lib/mappers'
 import type { ScheduleCreateInput } from '@/lib/mappers'
 import {
+  ScheduleError,
+  classHasStarted,
   createCancellationAnnouncement,
+  deleteOrEndScheduleEntry,
   createScheduleUpdateAnnouncement,
   updateScheduleEntry,
 } from '@/lib/schedule-service'
@@ -27,7 +30,7 @@ export async function PATCH(request: Request, context: RouteContext) {
   if (!entryId) return jsonError('Invalid schedule entry id')
 
   const body = await parseJsonBody<ScheduleCreateInput>(request)
-  if (!body?.subject || !body.day || !body.teacher || !body.room) {
+  if (!body?.day || !body.room) {
     return jsonError('Invalid schedule entry payload')
   }
 
@@ -50,13 +53,18 @@ export async function PATCH(request: Request, context: RouteContext) {
   const prev = toScheduleEntry(existing)
 
   try {
-    const updated = await updateScheduleEntry(entryId, body)
-    await createScheduleUpdateAnnouncement(prev, body, dbUser.id, dbUser.role)
+    const updated = await updateScheduleEntry(
+      entryId,
+      body,
+      { id: dbUser.id, role: dbUser.role },
+      existing.groupId,
+    )
+    // use the saved entry: teacher and subject come from the group, not from the request
+    await createScheduleUpdateAnnouncement(prev, updated, dbUser.id, dbUser.role)
     return jsonOk(updated)
   } catch (e) {
-    const message = e instanceof Error ? e.message : 'Failed to save schedule entry' 
-    const status = message.startsWith('Room is already booked') ? 409 : 404
-    return jsonError(message, status)
+    if (e instanceof ScheduleError) return jsonError(e.message, e.status)
+    return serverError(e, 'Failed to save schedule entry')
   }
 }
 
@@ -80,13 +88,20 @@ export async function DELETE(_request: Request, context: RouteContext) {
   }
 
   const entry = toScheduleEntry(existing)
+  // a teacher can only delete a class that hasn't taken place yet;
+  // after that only an admin can stop it (its past hours are kept)
+  if (dbUser.role !== 'ADMIN' && classHasStarted(entry)) {
+    return jsonError('This class has already taken place. Ask an admin to remove it.', 403)
+  }
+
+  const result = await deleteOrEndScheduleEntry(entry)
   await createCancellationAnnouncement(
     entry,
-    `${entry.day} (all occurrences)`,
+    result === 'ended' ? `${entry.day} (all future occurrences)` : `${entry.day} (all occurrences)`,
     dbUser.id,
     dbUser.role
   )
-  await prisma.scheduleEntry.delete({ where: { id: entryId } })
 
-  return jsonOk({ ok: true })
+  // `ended`: the class stays for the past (worked hours) but has no future dates
+  return jsonOk({ ok: true, result })
 }

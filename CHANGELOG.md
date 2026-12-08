@@ -1,4 +1,18 @@
 # Changelog
+## [1.6.0] – 2026-12-08
+### Added
+- Classes are created per group: the group sets the teacher and the subject
+- Add the same class on several days at once (all or nothing)
+- Room list in "Add class" only shows rooms big enough for the group
+- Teacher clash check: a teacher can't have two classes at the same time
+- Groups page: "Classes" column and a warning for classes in a room that is too small
+### Changed
+- Deleting a class that already took place ends it (past dates and worked hours stay)
+- Class duration is calculated on the server from start/end times
+- Teacher rules enforced on the server: no classes in the past, 5-minute lock,
+  no timing changes or deletion of classes that took place, no overtime marking
+- Server uses the school's time zone (SCHOOL_TIMEZONE, default Europe/Sofia)
+
 ## [1.5.0] – 2026-11-29
 ### Added
 - Groups page (admin only): create, edit, archive/delete groups (name, teacher, number of children)

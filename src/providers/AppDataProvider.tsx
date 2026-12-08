@@ -40,7 +40,7 @@ interface AppDataContextValue {
   groups: Group[]
   loading: boolean
   error: string | null
-  handleAddSchedule: (entry: ScheduleCreateInput) => Promise<void>
+  handleAddSchedule: (entry: ScheduleCreateInput, days?: { day: string; anchorDate: string }[]) => Promise<void>
   handleRemoveSchedule: (id: number) => Promise<void>
   handleRemoveOccurrence: (id: number, date: string) => Promise<void>
   handleEditSchedule: (updated: ScheduleEntry) => Promise<void>
@@ -183,16 +183,24 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
     await fn() // no catch on purpose: the caller (the modal) handles the error
   }
 
-  const handleAddSchedule = (entry: ScheduleCreateInput) =>
+  // `days`: the same class on several days at once (all or nothing)
+  const handleAddSchedule = (entry: ScheduleCreateInput, days?: { day: string; anchorDate: string }[]) =>
     runMutationThrowing(async () => {
-      const created = await api.createScheduleEntry(entry)
-      setSchedule((prev) => [...prev, created])
+      const created = days && days.length > 0
+        ? await api.createScheduleEntries(entry, days)
+        : [await api.createScheduleEntry(entry)]
+      setSchedule((prev) => [...prev, ...created])
     })
 
   const handleRemoveSchedule = (id: number) =>
     runMutation(async () => {
-      await api.deleteScheduleEntry(id)
-      setSchedule((prev) => prev.filter((e) => e.id !== id))
+      const { result } = await api.deleteScheduleEntry(id)
+      if (result === 'ended') {
+        // the class stays for its past dates (worked hours), just without future ones
+        setSchedule(await api.fetchSchedule())
+      } else {
+        setSchedule((prev) => prev.filter((e) => e.id !== id))
+      }
       await refreshAnnouncements()
     })
 
@@ -312,6 +320,10 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
     runMutationThrowing(async () => {
       const updated = await api.updateGroup(id, changes)
       setGroups((prev) => prev.map((g) => (g.id === id ? updated : g)))
+      // group classes show the group's current name, so reload them after a rename
+      if (changes.name !== undefined) {
+        setSchedule(await api.fetchSchedule())
+      }
     })
 
   const handleDeleteGroup = (id: number) =>

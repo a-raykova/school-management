@@ -49,6 +49,10 @@ export interface ScheduleEntry {
   exceptions?: string[]
   /** true = this whole recurring class is paid via honorarium, not salary */
   isOvertime: boolean
+    /** group this class is for. null only for old classes created before groups existed */
+  groupId: number | null
+  /** ISO date of the last possible occurrence. null/undefined = no end */
+  endDate?: string | null
 }
 
 

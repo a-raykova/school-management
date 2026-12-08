@@ -1,8 +1,9 @@
 import { prisma } from '@/lib/prisma'
-import { jsonError, jsonOk, parseJsonBody } from '@/lib/api-response'
+import { jsonError, jsonOk, parseJsonBody, serverError } from '@/lib/api-response'
 import { scheduleInclude } from '@/lib/db-helpers'
 import { toScheduleEntry } from '@/lib/mappers'
-import { createScheduleEntry } from '@/lib/schedule-service'
+import { ScheduleError, createScheduleEntries, createScheduleEntry } from '@/lib/schedule-service'
+import { ALL_DAYS } from '@/constants'
 import type { ScheduleCreateInput } from '@/lib/mappers'
 import { requireAuth } from '@/lib/require-auth'
 
@@ -21,23 +22,35 @@ export async function POST(request: Request) {
   const { dbUser, error } = await requireAuth()
   if (error) return error
 
-  const body = await parseJsonBody<ScheduleCreateInput>(request)
-  if (!body?.subject || !body.day || !body.teacher || !body.room) {
+  // `days` (optional): the same class on several days, each with its own first date
+  const body = await parseJsonBody<ScheduleCreateInput & { days?: { day: string; anchorDate: string }[] }>(request)
+  if (!body?.groupId || !body.room || (!body.day && !body.days?.length)) {
     return jsonError('Invalid schedule entry payload')
   }
-
-  // teachers can only create entries for themselves —
-  // override whatever teacher was sent in the body with the logged-in user's id
-  if (dbUser.role !== 'ADMIN') {
-    body.teacher = `${dbUser.firstName} ${dbUser.lastName}`
+  if (body.days) {
+    const names = body.days.map((d) => d.day)
+    const valid = body.days.every((d) =>
+      ALL_DAYS.includes(d.day) && /^\d{4}-\d{2}-\d{2}$/.test(d.anchorDate),
+    )
+    if (!valid || new Set(names).size !== names.length) return jsonError('Invalid days')
   }
 
+  // the teacher comes from the group; the service also checks that
+  // a teacher only schedules their own groups
   try {
-    const entry = await createScheduleEntry(body)
+    const actor = { id: dbUser.id, role: dbUser.role }
+    if (body.days) {
+      const { days, ...base } = body
+      const entries = await createScheduleEntries(
+        days.map((d) => ({ ...base, day: d.day, anchorDate: d.anchorDate })),
+        actor,
+      )
+      return jsonOk(entries, 201)
+    }
+    const entry = await createScheduleEntry(body, actor)
     return jsonOk(entry, 201)
   } catch (e) {
-    const message = e instanceof Error ? e.message : 'Failed to save schedule entry' 
-    const status = message.startsWith('Room is already booked') ? 409 : 404
-    return jsonError(message, status)
+    if (e instanceof ScheduleError) return jsonError(e.message, e.status)
+    return serverError(e, 'Failed to save schedule entry')
   }
 }
