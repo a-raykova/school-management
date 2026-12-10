@@ -1,7 +1,7 @@
 // Unused
 
 import { ScheduleEntry } from '@/types'
-import { getWeekStart, entryOccursInWeek } from '@/utils/schedule'
+import { getWeekStart, entryOccursInWeek, dateForDayInWeek, teacherOn } from '@/utils/schedule'
 import { ALL_DAYS } from '@/constants'
 
 export function computeBusiestDay(
@@ -13,9 +13,9 @@ export function computeBusiestDay(
   const countPerDay = ALL_DAYS.map(day => ({
     day,
     count: schedule.filter(e =>
-      e.teacher === teacherName &&
       e.day     === day         &&
-      entryOccursInWeek(e, weekStart)
+      entryOccursInWeek(e, weekStart) &&
+      teacherOn(e, dateForDayInWeek(weekStart, day)) === teacherName
     ).length,
   })).filter(d => d.count > 0)
 

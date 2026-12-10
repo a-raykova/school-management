@@ -66,6 +66,22 @@ export function entryOccursInWeek(entry: ScheduleEntry, weekStart: Date): boolea
   return false
 }
 
+/**
+ * Who actually teaches this class on `date`: the substitute if the class's group
+ * has a substitution covering that day, otherwise the class's own teacher.
+ */
+export function teacherOn(entry: ScheduleEntry, date: Date): string {
+  const iso = toISO(date)
+  const sub = entry.substitutions?.find(s => s.from <= iso && iso <= s.to)
+  return sub?.teacher ?? entry.teacher
+}
+
+/** the substitution (if any) covering this class on `date` */
+export function substitutionOn(entry: ScheduleEntry, date: Date) {
+  const iso = toISO(date)
+  return entry.substitutions?.find(s => s.from <= iso && iso <= s.to) ?? null
+}
+
 /** 'YYYY-MM-DD' → local Date at midnight */
 export function parseISODate(iso: string): Date {
   const [y, m, d] = iso.split('-').map(Number)

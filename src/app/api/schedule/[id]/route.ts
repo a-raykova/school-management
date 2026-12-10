@@ -9,7 +9,8 @@ import {
   createCancellationAnnouncement,
   deleteOrEndScheduleEntry,
   createScheduleUpdateAnnouncement,
-  updateScheduleEntry,
+  editScheduleEntry,
+  type EditScope,
 } from '@/lib/schedule-service'
 import { requireAuth } from '@/lib/require-auth'
 
@@ -29,10 +30,13 @@ export async function PATCH(request: Request, context: RouteContext) {
   const entryId = parseId(params.id)
   if (!entryId) return jsonError('Invalid schedule entry id')
 
-  const body = await parseJsonBody<ScheduleCreateInput>(request)
+  // scope/date: which dates of a recurring class change (see editScheduleEntry)
+  const body = await parseJsonBody<ScheduleCreateInput & { scope?: EditScope; date?: string }>(request)
   if (!body?.day || !body.room) {
     return jsonError('Invalid schedule entry payload')
   }
+  const scope: EditScope = body.scope ?? 'all'
+  if (!['all', 'following', 'this'].includes(scope)) return jsonError('Invalid scope')
 
   const existing = await prisma.scheduleEntry.findUnique({
     where: { id: entryId },
@@ -53,11 +57,13 @@ export async function PATCH(request: Request, context: RouteContext) {
   const prev = toScheduleEntry(existing)
 
   try {
-    const updated = await updateScheduleEntry(
+    const updated = await editScheduleEntry(
       entryId,
       body,
       { id: dbUser.id, role: dbUser.role },
       existing.groupId,
+      scope,
+      body.date,
     )
     // use the saved entry: teacher and subject come from the group, not from the request
     await createScheduleUpdateAnnouncement(prev, updated, dbUser.id, dbUser.role)

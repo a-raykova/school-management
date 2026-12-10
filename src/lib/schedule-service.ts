@@ -8,7 +8,7 @@ import {
   toScheduleEntry,
   fullName,
 } from '@/lib/mappers'
-import type { ScheduleEntry } from '@/types'
+import type { ClassSubstitution, ScheduleEntry } from '@/types'
 import type { Weekday } from '@/generated/prisma/client'
 import {
   addDays,
@@ -19,6 +19,8 @@ import {
   firstOccurrenceOnOrAfter,
   getWeekStart,
   parseISODate,
+  substitutionOn,
+  teacherOn,
 } from '@/utils/schedule'
 import { toISO } from '@/utils/date'
 import { ALL_DAYS } from '@/constants'
@@ -54,6 +56,11 @@ export function sanitizeScheduleInput(input: ScheduleCreateInput): ScheduleCreat
   if (!(input.recurrence in UI_RECURRENCE_TO_PRISMA)) throw new ScheduleError('Invalid repeat option', 400)
   if (!ISO_DATE_RE.test(input.anchorDate ?? '') || Number.isNaN(Date.parse(input.anchorDate))) {
     throw new ScheduleError('Invalid date', 400)
+  }
+  // a one-off class happens exactly on its date, so the day of the week must match it
+  // (otherwise it would never show up in the schedule)
+  if (input.recurrence === 'once' && dayNameOf(input.anchorDate) !== input.day) {
+    throw new ScheduleError(`The date ${input.anchorDate} is not a ${input.day}`, 400)
   }
   return { ...input, duration: Math.round((minutes / 60) * 100) / 100 }
 }
@@ -226,22 +233,37 @@ async function assertNoRoomConflict(
 const formatClashDate = (d: Date) =>
   d.toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' })
 
+/** substitutions of a group, in the shape the schedule helpers understand */
+async function groupSubstitutions(groupId: number | null | undefined): Promise<ClassSubstitution[]> {
+  if (!groupId) return []
+  const rows = await prisma.groupSubstitution.findMany({
+    where: { groupId },
+    include: { substitute: { select: { firstName: true, lastName: true } } },
+  })
+  return rows.map((s) => ({
+    from: s.startDate.toISOString().slice(0, 10),
+    to: s.endDate.toISOString().slice(0, 10),
+    teacher: fullName(s.substitute.firstName, s.substitute.lastName),
+  }))
+}
+
 /**
  * A teacher can't be in two classes at the same time. Throws a 409 if the
  * teacher of the new/edited class already teaches another class that overlaps
- * it on any date (recurrence, cancelled dates and end dates are respected).
+ * it on any date. "Who teaches" is checked per date, so substitutions count:
+ * a substitute is busy on the days they cover, the regular teacher isn't.
  */
 async function assertNoTeacherConflict(
-  teacherId: number,
   teacherName: string,
   weekday: Weekday,
   input: ScheduleCreateInput,
+  groupId: number | null,
   excludeEntryId?: number,
 ) {
-  // Step 1: cheap database filter. Same teacher, same weekday, overlapping times (any room).
+  // Step 1: same weekday, overlapping times (any room, any teacher — substitutes
+  // can make a class someone else's on a given day)
   const rows = await prisma.scheduleEntry.findMany({
     where: {
-      teacherId,
       weekday,
       id: excludeEntryId ? { not: excludeEntryId } : undefined,
       startTime: { lt: input.end },
@@ -251,12 +273,13 @@ async function assertNoTeacherConflict(
   })
   if (rows.length === 0) return
 
-  // Step 2: find the first date on which both classes actually happen
+  // Step 2: find the first date on which both classes happen with the same teacher
   const candidate: ScheduleEntry = {
     id: -1,
     ...input,
     teacher: teacherName,
     exceptions: [],
+    substitutions: await groupSubstitutions(groupId),
   }
   const candidateStart = anchorWeekStart(candidate.anchorDate)
   let earliest: { date: Date; existing: ScheduleEntry; who: string } | null = null
@@ -270,8 +293,12 @@ async function assertNoTeacherConflict(
       const week = addWeeks(firstWeek, i)
       if (earliest && week >= getWeekStart(earliest.date)) break
       if (!entryOccursInWeek(existing, week) || !entryOccursInWeek(candidate, week)) continue
-      earliest = { date: dateForDayInWeek(week, existing.day), existing, who: teacherName }
-      break
+      const date = dateForDayInWeek(week, existing.day)
+      const who = teacherOn(candidate, date)
+      if (teacherOn(existing, date) === who) {
+        earliest = { date, existing, who }
+        break
+      }
     }
   }
 
@@ -281,6 +308,39 @@ async function assertNoTeacherConflict(
       409,
     )
   }
+}
+
+/**
+ * Before adding a substitution: would the substitute end up in two classes at once?
+ * Checks every day of the range. Returns an error message, or null if they're free.
+ */
+export async function findSubstituteClash(
+  groupId: number,
+  substituteName: string,
+  startISO: string,
+  endISO: string,
+): Promise<string | null> {
+  const all = (await prisma.scheduleEntry.findMany({ include: scheduleInclude })).map(toScheduleEntry)
+  const groupEntries = all.filter((e) => e.groupId === groupId)
+  const others = all.filter((e) => e.groupId !== groupId)
+
+  for (let d = parseISODate(startISO); toISO(d) <= endISO; d = addDays(d, 1)) {
+    const week = getWeekStart(d)
+    const dayName = ALL_DAYS[(d.getDay() + 6) % 7] // Monday-first
+    for (const g of groupEntries) {
+      if (g.day !== dayName || !entryOccursInWeek(g, week)) continue
+      const clash = others.find((o) =>
+        o.day === dayName &&
+        o.start < g.end && o.end > g.start &&
+        entryOccursInWeek(o, week) &&
+        teacherOn(o, d) === substituteName,
+      )
+      if (clash) {
+        return `${substituteName} already has a class ("${clash.subject}") from ${clash.start} to ${clash.end} on ${formatClashDate(d)}, at the same time as this group (${g.start}–${g.end})`
+      }
+    }
+  }
+  return null
 }
 
 /** checks everything about a new class and returns the row to insert (doesn't save) */
@@ -294,10 +354,10 @@ async function prepareNewScheduleEntry(rawInput: ScheduleCreateInput, actor: Sch
   // new classes never have an end date
   await assertNoRoomConflict(room.id, weekday, { ...input, subject, endDate: null })
   await assertNoTeacherConflict(
-    teacher.id,
     fullName(teacher.firstName, teacher.lastName),
     weekday,
     { ...input, subject, endDate: null },
+    group?.id ?? null,
   )
   return {
     subject,
@@ -376,8 +436,15 @@ export async function updateScheduleEntry(
       input.recurrence !== existing.recurrence ||
       input.anchorDate !== existing.anchorDate ||
       (input.groupId ?? null) !== existing.groupId
+    // a moved class can't get a first date in the past (it would count as worked hours)
+    if (input.anchorDate !== existing.anchorDate && input.anchorDate < schoolNow().date) {
+      throw new ScheduleError('The class can\'t be moved to a date in the past', 403)
+    }
     if (timingChanged && classHasStarted(existing)) {
-      throw new ScheduleError('This class has already taken place. Ask an admin to change its day, time or group.', 403)
+      throw new ScheduleError(
+        'This class has already taken place, so its day, time or group can\'t be changed for all dates. Choose "This and following" or "Only this date".',
+        403,
+      )
     }
   }
 
@@ -395,10 +462,10 @@ export async function updateScheduleEntry(
     id,
   )
   await assertNoTeacherConflict(
-    teacher.id,
     fullName(teacher.firstName, teacher.lastName),
     weekday,
     { ...input, subject, endDate: current.endDate ? current.endDate.toISOString().slice(0, 10) : null },
+    group?.id ?? null,
     id,
   )
 
@@ -423,6 +490,267 @@ export async function updateScheduleEntry(
   })
 
   return toScheduleEntry(row)
+}
+
+/* ───────────── editing a recurring class: only this date / this and following ───────────── */
+
+/** which dates an edit of a recurring class applies to */
+export type EditScope = 'all' | 'following' | 'this'
+
+const DAY_MS = 24 * 60 * 60 * 1000
+
+function isISODateString(v: unknown): v is string {
+  if (typeof v !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(v)) return false
+  const d = new Date(`${v}T00:00:00.000Z`)
+  return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === v
+}
+
+/** 'Monday' … 'Sunday' for an ISO date */
+function dayNameOf(iso: string): string {
+  return ALL_DAYS[(parseISODate(iso).getDay() + 6) % 7]
+}
+
+function sameWeek(a: string, b: string): boolean {
+  return getWeekStart(parseISODate(a)).getTime() === getWeekStart(parseISODate(b)).getTime()
+}
+
+/** true if the class really takes place on this date (not cancelled, not ended) */
+function occursOn(entry: ScheduleEntry, iso: string): boolean {
+  if (dayNameOf(iso) !== entry.day) return false
+  return entryOccursInWeek(entry, getWeekStart(parseISODate(iso)))
+}
+
+/** a date (with a start time) that is in the past or starts in less than 5 minutes */
+function isLockedForTeacher(iso: string, start: string, now = schoolNow()): boolean {
+  if (iso < now.date) return true
+  return iso === now.date && now.minutes >= timeToMinutes(start) - EDIT_LOCK_MINUTES
+}
+
+/**
+ * Edit a class. For a recurring class `scope` says which dates change:
+ * - 'all':       the whole class, past dates included (rewrites worked hours)
+ * - 'following': from `dateISO` on — the old class ends the day before and a new
+ *                one continues with the changes; earlier dates stay as they were
+ * - 'this':      only `dateISO` — that date is cancelled and a one-off class is
+ *                created instead, on a date in the same week (body.anchorDate)
+ * Returns the saved class (the new one for 'following' / 'this').
+ */
+export async function editScheduleEntry(
+  id: number,
+  rawInput: ScheduleCreateInput,
+  actor: ScheduleActor,
+  previousGroupId: number | null,
+  scope: EditScope = 'all',
+  dateISO?: string,
+): Promise<ScheduleEntry> {
+  const currentRow = await prisma.scheduleEntry.findUnique({ where: { id }, include: scheduleInclude })
+  if (!currentRow) throw new ScheduleError('Schedule entry not found', 404)
+  const existing = toScheduleEntry(currentRow)
+
+  // a one-off class has only one date — the scope doesn't matter
+  if (scope === 'all' || existing.recurrence === 'once') {
+    return updateScheduleEntry(id, rawInput, actor, previousGroupId)
+  }
+
+  if (!isISODateString(dateISO)) throw new ScheduleError('Please choose the date to change', 400)
+  if (!occursOn(existing, dateISO)) {
+    throw new ScheduleError('This class doesn\'t take place on that date', 400)
+  }
+  const isAdmin = actor.role === 'ADMIN'
+  if (!isAdmin && isLockedForTeacher(dateISO, existing.start)) {
+    throw new ScheduleError('This date has already passed or starts in less than 5 minutes — it can no longer be changed', 403)
+  }
+
+  if (scope === 'this') return editSingleDate(currentRow, existing, rawInput, actor, previousGroupId, dateISO)
+
+  // 'following' from the very first date = the whole class
+  if (dateISO <= existing.anchorDate) {
+    return updateScheduleEntry(id, rawInput, actor, previousGroupId)
+  }
+  return splitFromDate(currentRow, existing, rawInput, actor, previousGroupId, dateISO)
+}
+
+type ScheduleRow = NonNullable<Awaited<ReturnType<typeof prisma.scheduleEntry.findUnique<{
+  where: { id: number }
+  include: typeof scheduleInclude
+}>>>>
+
+/** "Only this date": cancel `dateISO` and add a one-off class in the same week */
+async function editSingleDate(
+  currentRow: ScheduleRow,
+  existing: ScheduleEntry,
+  rawInput: ScheduleCreateInput,
+  actor: ScheduleActor,
+  previousGroupId: number | null,
+  dateISO: string,
+): Promise<ScheduleEntry> {
+  const newDate = rawInput.anchorDate
+  if (!isISODateString(newDate)) throw new ScheduleError('Please choose a valid date', 400)
+  if (!sameWeek(newDate, dateISO)) {
+    throw new ScheduleError('"Only this date" can only move the class within the same week', 400)
+  }
+  const input = sanitizeScheduleInput({ ...rawInput, day: dayNameOf(newDate), recurrence: 'once', anchorDate: newDate })
+
+  if (actor.role !== 'ADMIN' && isLockedForTeacher(input.anchorDate, input.start)) {
+    throw new ScheduleError('The new date and time are in the past or start in less than 5 minutes', 400)
+  }
+
+  const { teacher, room, weekday, group, subject } = await resolveScheduleRelations(input, {
+    actor,
+    previousGroupId,
+    previousTeacherId: currentRow.teacherId,
+  })
+  // the original class doesn't take place on `dateISO` any more, so it's left out of the checks
+  await assertNoRoomConflict(room.id, weekday, { ...input, subject, endDate: null }, existing.id)
+  await assertNoTeacherConflict(
+    fullName(teacher.firstName, teacher.lastName),
+    weekday,
+    { ...input, subject, endDate: null },
+    group?.id ?? null,
+    existing.id,
+  )
+
+  const created = await prisma.$transaction(async (tx) => {
+    await tx.scheduleException.upsert({
+      where: { scheduleEntryId_cancelledDate: { scheduleEntryId: existing.id, cancelledDate: dateOnlyUTC(dateISO) } },
+      create: { scheduleEntryId: existing.id, cancelledDate: dateOnlyUTC(dateISO) },
+      update: {},
+    })
+    return tx.scheduleEntry.create({
+      data: {
+        subject,
+        groupId: group?.id ?? null,
+        weekday,
+        startTime: input.start,
+        endTime: input.end,
+        duration: input.duration,
+        color: input.color ?? null,
+        recurrence: 'ONCE',
+        anchorDate: dateOnlyUTC(input.anchorDate),
+        teacherId: teacher.id,
+        roomId: room.id,
+        // overtime is paid as honorarium, so only an admin can change it
+        isOvertime: actor.role === 'ADMIN' ? (input.isOvertime ?? false) : currentRow.isOvertime,
+      },
+      include: scheduleInclude,
+    })
+  })
+  return toScheduleEntry(created)
+}
+
+/** "This and following": end the old class the day before `dateISO`, continue with a new one */
+async function splitFromDate(
+  currentRow: ScheduleRow,
+  existing: ScheduleEntry,
+  rawInput: ScheduleCreateInput,
+  actor: ScheduleActor,
+  previousGroupId: number | null,
+  dateISO: string,
+): Promise<ScheduleEntry> {
+  // first date of the new class: the (new) day in the week of `dateISO`, or a week
+  // later if that day comes before `dateISO` (moving Wednesday → Monday)
+  const weekStart = getWeekStart(parseISODate(dateISO))
+  let firstDate = dateForDayInWeek(weekStart, rawInput.day)
+  if (toISO(firstDate) < dateISO) firstDate = new Date(firstDate.getTime() + 7 * DAY_MS)
+  const newAnchor = toISO(firstDate)
+
+  if (existing.endDate && newAnchor > existing.endDate) {
+    throw new ScheduleError('The class ends before that date', 400)
+  }
+
+  const input = sanitizeScheduleInput({ ...rawInput, anchorDate: newAnchor })
+  if (actor.role !== 'ADMIN' && isLockedForTeacher(input.anchorDate, input.start)) {
+    throw new ScheduleError('The new first date is in the past or starts in less than 5 minutes', 400)
+  }
+
+  const { teacher, room, weekday, group, subject } = await resolveScheduleRelations(input, {
+    actor,
+    previousGroupId,
+    previousTeacherId: currentRow.teacherId,
+  })
+  // the new class keeps the old one's end date (if any); the old class itself is
+  // left out of the checks, its dates from `dateISO` on are being replaced
+  const candidate = { ...input, subject, endDate: existing.endDate ?? null }
+  await assertNoRoomConflict(room.id, weekday, candidate, existing.id)
+  await assertNoTeacherConflict(
+    fullName(teacher.firstName, teacher.lastName),
+    weekday,
+    candidate,
+    group?.id ?? null,
+    existing.id,
+  )
+
+  const created = await prisma.$transaction(async (tx) => {
+    await tx.scheduleEntry.update({
+      where: { id: existing.id },
+      data: { endDate: dateOnlyUTC(dayBefore(dateISO)) },
+    })
+    const row = await tx.scheduleEntry.create({
+      data: {
+        subject,
+        groupId: group?.id ?? null,
+        weekday,
+        startTime: input.start,
+        endTime: input.end,
+        duration: input.duration,
+        color: input.color ?? null,
+        recurrence: UI_RECURRENCE_TO_PRISMA[input.recurrence],
+        anchorDate: dateOnlyUTC(input.anchorDate),
+        endDate: currentRow.endDate,
+        teacherId: teacher.id,
+        roomId: room.id,
+        isOvertime: actor.role === 'ADMIN' ? (input.isOvertime ?? false) : currentRow.isOvertime,
+      },
+    })
+    // cancelled dates from the new first date on stay cancelled
+    const keep = (existing.exceptions ?? []).filter((d) => d >= newAnchor)
+    if (keep.length > 0) {
+      await tx.scheduleException.createMany({
+        data: keep.map((d) => ({ scheduleEntryId: row.id, cancelledDate: dateOnlyUTC(d) })),
+      })
+    }
+    return tx.scheduleEntry.findUniqueOrThrow({ where: { id: row.id }, include: scheduleInclude })
+  })
+  return toScheduleEntry(created)
+}
+
+function dateOnlyUTC(iso: string): Date {
+  return new Date(`${iso}T00:00:00.000Z`)
+}
+
+/**
+ * Before handing a group's classes to a new teacher from `fromISO`: is that teacher
+ * free at those times? Days covered by a substitute are skipped (the substitute
+ * teaches them). Returns a message for the first clash, or null.
+ */
+export async function findTeacherClashForHandover(
+  groupId: number,
+  newTeacherName: string,
+  fromISO: string,
+): Promise<string | null> {
+  const all = (await prisma.scheduleEntry.findMany({ include: scheduleInclude })).map(toScheduleEntry)
+  const groupEntries = all.filter((e) => e.groupId === groupId && !(e.endDate && e.endDate < fromISO))
+  const others = all.filter((e) => e.groupId !== groupId)
+  const firstWeek = getWeekStart(parseISODate(fromISO))
+
+  for (let i = 0; i < CONFLICT_HORIZON_WEEKS; i++) {
+    const week = addWeeks(firstWeek, i)
+    for (const g of groupEntries) {
+      if (!entryOccursInWeek(g, week)) continue
+      const d = dateForDayInWeek(week, g.day)
+      if (toISO(d) < fromISO || substitutionOn(g, d)) continue
+      const clash = others.find((o) =>
+        o.day === g.day &&
+        o.start < g.end && o.end > g.start &&
+        entryOccursInWeek(o, week) &&
+        teacherOn(o, d) === newTeacherName,
+      )
+      if (clash) {
+        return `${newTeacherName} already has a class ("${clash.subject}") from ${clash.start} to ${clash.end} on ${formatClashDate(d)}, at the same time as this group (${g.start}–${g.end})`
+      }
+    }
+  }
+  return null
 }
 
 export async function createCancellationAnnouncement(

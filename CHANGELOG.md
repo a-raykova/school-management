@@ -1,4 +1,15 @@
 # Changelog
+## [1.7.0] – 2026-12-10
+### Added
+- Editing a recurring class asks "Apply changes to": only this date / this and following / all dates
+  - "Only this date": that date is cancelled and a one-off class is added (same week)
+  - "This and following": the class is split; earlier dates and worked hours stay unchanged
+  - "All dates": rewrites the whole class (admin, or before the first lesson / room only)
+- Changing a group's teacher can hand over its classes from a chosen date (past stays with the old teacher)
+- The new teacher must be free at those times (clash check)
+- Substitute teachers for a group for a date range: shown in Schedule (🔁), Dashboard and Week,
+  worked hours go to the substitute; clash check; both teachers get an announcement
+
 ## [1.6.0] – 2026-12-08
 ### Added
 - Classes are created per group: the group sets the teacher and the subject

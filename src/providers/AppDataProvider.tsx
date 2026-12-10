@@ -9,7 +9,7 @@ import {
   type ReactNode,
 } from 'react'
 import type { ScheduleCreateInput } from '@/lib/mappers'
-import type { DbRoom, GroupInput, GroupUpdate } from '@/lib/api-client'
+import type { DbRoom, EditScopeInput, GroupInput, GroupUpdate, SubstitutionInput } from '@/lib/api-client'
 import * as api from '@/lib/api-client'
 import type {
   Announcement,
@@ -43,7 +43,7 @@ interface AppDataContextValue {
   handleAddSchedule: (entry: ScheduleCreateInput, days?: { day: string; anchorDate: string }[]) => Promise<void>
   handleRemoveSchedule: (id: number) => Promise<void>
   handleRemoveOccurrence: (id: number, date: string) => Promise<void>
-  handleEditSchedule: (updated: ScheduleEntry) => Promise<void>
+  handleEditSchedule: (updated: ScheduleEntry, scope?: EditScopeInput) => Promise<void>
   handlePostAnnouncement: (title: string, body: string) => Promise<void>
   handleLogPayment: (
     studentId: number,
@@ -81,6 +81,8 @@ interface AppDataContextValue {
   handleAddGroup: (input: GroupInput) => Promise<void>
   handleUpdateGroup: (id: number, changes: GroupUpdate) => Promise<void>
   handleDeleteGroup: (id: number) => Promise<void>
+  handleAddSubstitution: (groupId: number, input: SubstitutionInput) => Promise<void>
+  handleRemoveSubstitution: (groupId: number, substitutionId: number) => Promise<void>
 }
 
 const AppDataContext = createContext<AppDataContextValue | null>(null)
@@ -211,11 +213,16 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
       await refreshAnnouncements()
     })
 
-  const handleEditSchedule = (updated: ScheduleEntry) =>
+    const handleEditSchedule = (updated: ScheduleEntry, scope?: EditScopeInput) =>
     runMutationThrowing(async () => {
       const { id, exceptions: _ex, ...input } = updated
-      const saved = await api.updateScheduleEntry(id, input)
-      setSchedule((prev) => prev.map((e) => (e.id === id ? saved : e)))
+      const saved = await api.updateScheduleEntry(id, input, scope)
+      if (scope && scope.scope !== 'all') {
+        // "only this date" / "this and following" change the old class and add a new one
+        setSchedule(await api.fetchSchedule())
+      } else {
+        setSchedule((prev) => prev.map((e) => (e.id === id ? saved : e)))
+      }
       await refreshAnnouncements()
     })
 
@@ -320,8 +327,9 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
     runMutationThrowing(async () => {
       const updated = await api.updateGroup(id, changes)
       setGroups((prev) => prev.map((g) => (g.id === id ? updated : g)))
-      // group classes show the group's current name, so reload them after a rename
-      if (changes.name !== undefined) {
+      // classes show the group's current name / teacher, so reload them after a rename
+      // or after the classes were handed to a new teacher
+      if (changes.name !== undefined || changes.moveClassesFrom !== undefined) {
         setSchedule(await api.fetchSchedule())
       }
     })
@@ -334,6 +342,21 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
       } else {
         setGroups((prev) => prev.map((g) => (g.id === id ? result.group : g)))
       }
+    })
+
+    // substitutions travel with the classes, so the schedule is reloaded too
+  const handleAddSubstitution = (groupId: number, input: SubstitutionInput) =>
+    runMutationThrowing(async () => {
+      const updated = await api.addGroupSubstitution(groupId, input)
+      setGroups((prev) => prev.map((g) => (g.id === groupId ? updated : g)))
+      setSchedule(await api.fetchSchedule())
+    })
+
+  const handleRemoveSubstitution = (groupId: number, substitutionId: number) =>
+    runMutationThrowing(async () => {
+      const updated = await api.removeGroupSubstitution(groupId, substitutionId)
+      setGroups((prev) => prev.map((g) => (g.id === groupId ? updated : g)))
+      setSchedule(await api.fetchSchedule())
     })
 
   const value: AppDataContextValue = {
@@ -366,6 +389,8 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
     handleAddGroup,
     handleUpdateGroup,
     handleDeleteGroup,
+    handleAddSubstitution,
+    handleRemoveSubstitution,
   }
 
   return <AppDataContext.Provider value={value}>{children}</AppDataContext.Provider>

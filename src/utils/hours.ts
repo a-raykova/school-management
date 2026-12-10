@@ -1,6 +1,6 @@
 import { ScheduleEntry } from "@/types"
 import { TeacherHours, TeacherHonorarium, TeacherOption } from "@/types"
-import { getWeekStart, addDays, dateForDayInWeek, entryOccursInWeek } from '@/utils/schedule'
+import { getWeekStart, addDays, dateForDayInWeek, entryOccursInWeek, teacherOn } from '@/utils/schedule'
 
 /* ─────────────────────────── core computation ──────────────────── */
 
@@ -41,7 +41,8 @@ export function computeTeacherHours(
       const classDate = dateForDayInWeek(week, entry.day)
       if (classDate.getMonth() !== month || classDate.getFullYear() !== year) continue
 
-      const teacher = entry.teacher
+      // a substitute gets the hours for the days they cover
+      const teacher = teacherOn(entry, classDate)
       if (!map[teacher]) map[teacher] = { workedHours: 0, plannedHours: 0 }
 
       if (classDate < today) {

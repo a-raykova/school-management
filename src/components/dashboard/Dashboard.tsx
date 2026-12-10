@@ -6,7 +6,7 @@ import { ROUTES } from '@/constants/routes'
 import Card, { CardHeader } from '@/components/layout/Card'
 import Badge from '@/components/layout/Badge'
 import { ScheduleEntry } from '@/types'
-import { getWeekStart, entryOccursInWeek } from '@/utils/schedule'
+import { getWeekStart, entryOccursInWeek, teacherOn } from '@/utils/schedule'
 import { ALL_DAYS } from '@/constants'
 import { computeTeacherHours, computeHonorariums } from '@/utils/hours'
 
@@ -206,9 +206,9 @@ function TodayClasses({ schedule, user }: { schedule: ScheduleEntry[]; user: Cur
 
   const items = schedule
     .filter(e =>
-      e.teacher === myName &&
       e.day     === todayName &&
-      entryOccursInWeek(e, weekStart)
+      entryOccursInWeek(e, weekStart) &&
+      teacherOn(e, today) === myName // includes classes I cover as a substitute
     )
     .sort((a, b) => a.start.localeCompare(b.start))
 
@@ -238,6 +238,9 @@ function TodayClasses({ schedule, user }: { schedule: ScheduleEntry[]; user: Cur
             <div className="flex-1 min-w-0">
               <div className="text-[13px] font-medium text-gray-900 truncate">{entry.subject}</div>
               <div className="text-[11px] text-gray-400 mt-0.5">📍 {entry.room}</div>
+              {entry.teacher !== myName && (
+                <div className="text-[11px] text-blue-600 mt-0.5">🔁 Substituting for {entry.teacher}</div>
+              )}
             </div>
             {isLive && (
               <span className="flex items-center gap-1 text-[10px] font-semibold text-emerald-600 bg-emerald-50 px-2 py-0.5 rounded-full shrink-0">

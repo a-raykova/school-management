@@ -2,7 +2,7 @@
 
 import { useMemo } from 'react'
 import { ScheduleEntry, CurrentUser } from '@/types'
-import { getWeekStart, addDays, dateForDayInWeek, entryOccursInWeek } from '@/utils/schedule'
+import { getWeekStart, addDays, dateForDayInWeek, entryOccursInWeek, teacherOn } from '@/utils/schedule'
 import { ALL_DAYS, DAY_SHORT } from '@/constants'
 import { isSameDay } from '@/utils/schedule'
 
@@ -46,9 +46,10 @@ export default function MyWeek({ schedule, user }: MyWeekProps) {
       date,
       items: schedule
         .filter(e =>
-          e.teacher === myName &&
           e.day     === name   &&
-          entryOccursInWeek(e, weekStart)
+          entryOccursInWeek(e, weekStart) &&
+          // includes classes I cover as a substitute, excludes days someone covers for me
+          teacherOn(e, date) === myName
         )
         .sort((a, b) => a.start.localeCompare(b.start)),
     })),
@@ -149,6 +150,9 @@ export default function MyWeek({ schedule, user }: MyWeekProps) {
                         <div className="flex-1 min-w-0">
                           <div className="text-[13px] font-semibold text-gray-800 truncate">{entry.subject}</div>
                           <div className="text-[11px] text-gray-400 mt-0.5">📍 {entry.room}</div>
+                          {entry.teacher !== myName && (
+                            <div className="text-[11px] text-blue-600 mt-0.5">🔁 Substituting for {entry.teacher}</div>
+                          )}
                         </div>
                       </div>
                     )
@@ -211,6 +215,9 @@ export default function MyWeek({ schedule, user }: MyWeekProps) {
                         <div className="text-[11px] font-semibold text-gray-800 leading-tight truncate">{entry.subject}</div>
                         <div className="text-[10px] text-gray-500 mt-0.5">{entry.start} – {entry.end}</div>
                         <div className="text-[10px] text-gray-400 mt-0.5 truncate">📍 {entry.room}</div>
+                        {entry.teacher !== myName && (
+                          <div className="text-[10px] text-blue-600 mt-0.5 truncate">🔁 for {entry.teacher}</div>
+                        )}
                       </div>
                     )
                   })

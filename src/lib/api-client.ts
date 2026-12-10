@@ -115,7 +115,29 @@ export function fetchRoomCapacityHistory(id: number) {
 export type GroupInput = { name: string; teacherId: number; studentCount: number }
 
 /** extra options when editing a group */
-export type GroupUpdate = Partial<GroupInput> & { isActive?: boolean }
+export type GroupUpdate = Partial<GroupInput> & {
+  isActive?: boolean
+  /** ISO date: also hand the group's existing classes to the new teacher from this day */
+  moveClassesFrom?: string
+}
+
+export type SubstitutionInput = {
+  substituteId: number
+  startDate: string // ISO date
+  endDate: string   // ISO date
+  note?: string | null
+}
+
+export function addGroupSubstitution(groupId: number, input: SubstitutionInput) {
+  return request<Group>(`/api/groups/${groupId}/substitutions`, {
+    method: 'POST',
+    body: JSON.stringify(input),
+  })
+}
+
+export function removeGroupSubstitution(groupId: number, substitutionId: number) {
+  return request<Group>(`/api/groups/${groupId}/substitutions/${substitutionId}`, { method: 'DELETE' })
+}
 
 export function fetchGroups() {
   return request<Group[]>('/api/groups')
@@ -161,10 +183,13 @@ export function createScheduleEntries(entry: ScheduleCreateInput, days: { day: s
   })
 }
 
-export function updateScheduleEntry(id: number, entry: ScheduleCreateInput) {
+/** which dates of a recurring class an edit applies to (date = the clicked date) */
+export type EditScopeInput = { scope: 'all' | 'following' | 'this'; date: string }
+
+export function updateScheduleEntry(id: number, entry: ScheduleCreateInput, scope?: EditScopeInput) {
   return request<ScheduleEntry>(`/api/schedule/${id}`, {
     method: 'PATCH',
-    body: JSON.stringify(entry),
+    body: JSON.stringify({ ...entry, ...scope }),
   })
 }
 

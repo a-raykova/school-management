@@ -5,7 +5,17 @@ import { useAppData } from '@/providers/AppDataProvider'
 import RoleGuard from '@/components/layout/RoleGuard'
 
 export default function GroupsPage() {
-  const { groups, teachersList, schedule, dbRooms, handleAddGroup, handleUpdateGroup, handleDeleteGroup } = useAppData()
+  const {
+    groups,
+    teachersList,
+    schedule,
+    dbRooms,
+    handleAddGroup,
+    handleUpdateGroup,
+    handleDeleteGroup,
+    handleAddSubstitution,
+    handleRemoveSubstitution,
+  } = useAppData()
 
   return (
     <RoleGuard allow="admin">
@@ -17,6 +27,8 @@ export default function GroupsPage() {
         onAddGroup={handleAddGroup}
         onUpdateGroup={handleUpdateGroup}
         onDeleteGroup={handleDeleteGroup}
+        onAddSubstitution={handleAddSubstitution}
+        onRemoveSubstitution={handleRemoveSubstitution}
       />
     </RoleGuard>
   )

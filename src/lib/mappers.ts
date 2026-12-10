@@ -18,10 +18,11 @@ import type {
   Student,
   UserRole,
   TeacherOption,
-  RoomCapacityChange,
   Group,
   GroupChange,
   GroupChangeAction,
+  RoomCapacityChange,
+  GroupSubstitution,
 } from '@/types'
 
 const WEEKDAY_TO_UI: Record<Weekday, string> = {
@@ -115,15 +116,27 @@ type ScheduleWithRelations = {
   exceptions: { cancelledDate: Date }[]
   isOvertime: boolean
   groupId: number | null
-  endDate: Date | null
-  group: { name: string } | null
+  endDate?: Date | null
+  group: {
+    name: string
+    substitutions?: SubstitutionRow[]
+  } | null
+}
+
+type SubstitutionRow = {
+  id: number
+  startDate: Date
+  endDate: Date
+  note: string | null
+  substituteId: number
+  substitute: { firstName: string; lastName: string }
 }
 
 export function toScheduleEntry(row: ScheduleWithRelations): ScheduleEntry {
   return {
     id: row.id,
     // for group classes always show the group's current name, so renaming
-    // a group renames its classes too.. old classes keep their free-text subject
+    // a group renames its classes too; old classes keep their free-text subject
     subject: row.group?.name ?? row.subject,
     day: WEEKDAY_TO_UI[row.weekday],
     start: row.startTime,
@@ -139,6 +152,11 @@ export function toScheduleEntry(row: ScheduleWithRelations): ScheduleEntry {
     isOvertime: row.isOvertime,
     groupId: row.groupId,
     endDate: row.endDate ? toIsoDate(row.endDate) : null,
+    substitutions: (row.group?.substitutions ?? []).map((s) => ({
+      from: toIsoDate(s.startDate),
+      to: toIsoDate(s.endDate),
+      teacher: fullName(s.substitute.firstName, s.substitute.lastName),
+    })),
   }
 }
 
@@ -266,22 +284,6 @@ export function toTeacherOption(row: {
   }
 }
 
-export function toRoomCapacityChange(row: {
-  id: number
-  oldCapacity: number | null
-  newCapacity: number | null
-  createdAt: Date
-  changedBy: { firstName: string; lastName: string } | null
-}): RoomCapacityChange {
-  return {
-    id: row.id,
-    oldCapacity: row.oldCapacity,
-    newCapacity: row.newCapacity,
-    changedBy: row.changedBy ? fullName(row.changedBy.firstName, row.changedBy.lastName) : null,
-    createdAt: row.createdAt.toISOString(),
-  }
-}
-
 export function toGroup(row: {
   id: number
   name: string
@@ -289,6 +291,7 @@ export function toGroup(row: {
   teacherId: number
   isActive: boolean
   teacher: { firstName: string; lastName: string }
+  substitutions?: SubstitutionRow[]
 }): Group {
   return {
     id: row.id,
@@ -297,6 +300,18 @@ export function toGroup(row: {
     teacherId: row.teacherId,
     teacherName: fullName(row.teacher.firstName, row.teacher.lastName),
     isActive: row.isActive,
+    substitutions: (row.substitutions ?? []).map(toGroupSubstitution),
+  }
+}
+
+export function toGroupSubstitution(row: SubstitutionRow): GroupSubstitution {
+  return {
+    id: row.id,
+    substituteId: row.substituteId,
+    substituteName: fullName(row.substitute.firstName, row.substitute.lastName),
+    startDate: toIsoDate(row.startDate),
+    endDate: toIsoDate(row.endDate),
+    note: row.note,
   }
 }
 
@@ -318,6 +333,22 @@ export function toGroupChange(row: {
     id: row.id,
     action: GROUP_ACTION_TO_UI[row.action],
     changes: (row.changes ?? {}) as GroupChange['changes'],
+    changedBy: row.changedBy ? fullName(row.changedBy.firstName, row.changedBy.lastName) : null,
+    createdAt: row.createdAt.toISOString(),
+  }
+}
+
+export function toRoomCapacityChange(row: {
+  id: number
+  oldCapacity: number | null
+  newCapacity: number | null
+  createdAt: Date
+  changedBy: { firstName: string; lastName: string } | null
+}): RoomCapacityChange {
+  return {
+    id: row.id,
+    oldCapacity: row.oldCapacity,
+    newCapacity: row.newCapacity,
     changedBy: row.changedBy ? fullName(row.changedBy.firstName, row.changedBy.lastName) : null,
     createdAt: row.createdAt.toISOString(),
   }

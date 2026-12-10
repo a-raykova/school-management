@@ -6,7 +6,7 @@ import { roomFitsGroup } from '@/lib/capacity'
 import Modal, { ModalFooter } from '@/components/layout/Modal'
 import { ALL_DAYS, DAY_SHORT, RECURRENCE_LABELS, inputCls, labelCls } from '@/constants'
 import { toISO } from '@/utils/date'
-import { getWeekStart, addDays, addWeeks, dateForDayInWeek, entryOccursInWeek, isSameDay, getMonthTabs } from '@/utils/schedule'
+import { getWeekStart, addDays, addWeeks, dateForDayInWeek, entryOccursInWeek, isSameDay, getMonthTabs, teacherOn, substitutionOn } from '@/utils/schedule'
 
 /* ─────────────────────────── constants ─────────────────────────── */
 
@@ -105,13 +105,20 @@ function TimeSelect({ value, onChange, className, min }: { value: string; onChan
 // }
 
 /* ─────────────────────────── types ─────────────────────────────── */
+
+/** which dates of a recurring class an edit applies to */
+type EditScope = 'all' | 'following' | 'this'
+
+const dayNameOf = (iso: string) => ALL_DAYS[(new Date(`${iso}T00:00:00`).getDay() + 6) % 7]
+const formatDay = (iso: string) =>
+  new Date(`${iso}T00:00:00`).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' })
  
 interface ScheduleProps {
   schedule: ScheduleEntry[]
   onAdd: (entry: Omit<ScheduleEntry, 'id'>, days?: { day: string; anchorDate: string }[]) => Promise<void>
   onRemove: (id: number) => void
   onRemoveOccurrence: (id: number, date: string) => void 
-  onEdit: (entry: ScheduleEntry) => Promise<void>
+  onEdit: (entry: ScheduleEntry, scope?: { scope: EditScope; date: string }) => Promise<void>
   user:     CurrentUser
   teachers: TeacherOption[]
   rooms:    { id: number; name: string; color: string | null; isActive: boolean; capacity: number | null }[]
@@ -144,6 +151,11 @@ export default function Schedule({ schedule, onAdd, onRemove, onRemoveOccurrence
   const [deleteConfirm,  setDeleteConfirm]  = useState<{ id: number; date: string } | null>(null)
   const [activeRooms,    setActiveRooms]    = useState<Set<string>>(new Set())
   const [activeTeachers, setActiveTeachers] = useState<Set<string>>(new Set())
+  // editing a recurring class: the clicked date and which dates the change applies to
+  const [editDate,  setEditDate]  = useState<string | null>(null)
+  const [scope,     setScope]     = useState<EditScope>('all')
+  // second step of saving a recurring class: "which dates should change?"
+  const [scopeDialog, setScopeDialog] = useState<{ base: Omit<ScheduleEntry, 'id'>; error: string | null; saving: boolean } | null>(null)
   // for taking the time now for the 5 minute lock 
   const [now, setNow] = useState(() => new Date())
 
@@ -162,7 +174,9 @@ export default function Schedule({ schedule, onAdd, onRemove, onRemoveOccurrence
   }
 
   const usedRooms = useMemo(() => rooms.filter(r => schedule.some(e => e.room === r.name)).map(r => r.name), [schedule, rooms])
-  const usedTeachers = useMemo(() => teachers.filter(t => schedule.some(e => e.teacher === t.name)).map(t => t.name), [schedule, teachers])
+  const usedTeachers = useMemo(() => teachers.filter(t => schedule.some(e =>
+    e.teacher === t.name || e.substitutions?.some(s => s.teacher === t.name),
+  )).map(t => t.name), [schedule, teachers])
   const hasActiveFilters = activeRooms.size > 0 || activeTeachers.size > 0
 
   const clearRooms    = () => setActiveRooms(new Set())
@@ -185,7 +199,8 @@ export default function Schedule({ schedule, onAdd, onRemove, onRemoveOccurrence
           if (e.day !== day) return false
           if (!entryOccursInWeek(e, weekStart)) return false
           if (activeRooms.size > 0    && !activeRooms.has(e.room))       return false
-          if (activeTeachers.size > 0 && !activeTeachers.has(e.teacher)) return false
+          // filter by who actually teaches that day (a substitute, if there is one)
+          if (activeTeachers.size > 0 && !activeTeachers.has(teacherOn(e, dateForDayInWeek(weekStart, day)))) return false
           return true
         })
         .sort((a, b) => a.start.localeCompare(b.start)),
@@ -220,7 +235,7 @@ export default function Schedule({ schedule, onAdd, onRemove, onRemoveOccurrence
         e.day === day &&
         e.start < form.end && e.end > form.start &&
         entryOccursInWeek(e, weekStart) &&
-        e.teacher === formTeacher,
+        teacherOn(e, date) === formTeacher,
       )
       if (entry) return { entry, date }
     }
@@ -279,9 +294,19 @@ export default function Schedule({ schedule, onAdd, onRemove, onRemoveOccurrence
     setModalOpen(true)
   }
 
-  const openEdit = (entry: ScheduleEntry) => {
+  // has the class already taken place at least once? (the server checks this too)
+  const hasStarted = (entry: ScheduleEntry) => {
+    const todayISO = toISO(new Date())
+    if (entry.anchorDate !== todayISO) return entry.anchorDate < todayISO
+    const [h, m] = entry.start.split(':').map(Number)
+    const n = new Date()
+    return n.getHours() * 60 + n.getMinutes() >= h * 60 + m
+  }
+
+  const openEdit = (entry: ScheduleEntry, date: Date) => {
     setEditEntry(entry)
     setRoomError(null)
+    setEditDate(toISO(date))
     setForm({
       groupId:    entry.groupId != null ? String(entry.groupId) : '',
       subject:    entry.subject,
@@ -296,11 +321,50 @@ export default function Schedule({ schedule, onAdd, onRemove, onRemoveOccurrence
     setModalOpen(true)
   }
 
-  const closeModal = () => { setModalOpen(false); setEditEntry(null); setRoomError(null) }
+  const closeModal = () => { setModalOpen(false); setEditEntry(null); setEditDate(null); setRoomError(null); setScopeDialog(null) }
+
+  // ── "Apply changes to" (only for recurring classes) ──
+  const isRecurringEdit = !!editEntry && editEntry.recurrence !== 'once' && !!editDate
+  const todayISO = toISO(today)
+  const timingChanged = !!editEntry && (
+    form.days[0] !== editEntry.day ||
+    form.start !== editEntry.start ||
+    form.end !== editEntry.end ||
+    form.recurrence !== editEntry.recurrence ||
+    (form.groupId === '' ? null : Number(form.groupId)) !== editEntry.groupId
+  )
+  const started = !!editEntry && hasStarted(editEntry)
+  // a teacher can't rewrite the past: "All dates" only before the first lesson or for a room change
+  const allDatesBlocked = user.role !== 'admin' && started && timingChanged
+  const rewritesPast =
+    user.role === 'admin' && !!editEntry && (
+      (scope === 'all' && started && timingChanged) ||
+      (scope === 'following' && !!editDate && editDate < todayISO && timingChanged)
+    )
+  // "only this date": the ticked day in the week of the clicked date (a one-off can only move within that week)
+  const thisDate = editDate && form.days[0]
+    ? toISO(dateForDayInWeek(getWeekStart(new Date(`${editDate}T00:00:00`)), form.days[0]))
+    : ''
+  // changing how often a class repeats only makes sense for the class as a whole
+  const onlyThisDateBlocked =
+    !!editEntry && (form.recurrence !== editEntry.recurrence || (user.role !== 'admin' && thisDate < todayISO))
 
   // first date of a new class on `day`: that day in the week on screen, or, if it's
   // already in the past, the next one (a class starting in the past would count as
   // already-worked hours)
+  // editing: when the day changes, the class's first date moves to that day in the
+  // same week (a one-off would otherwise never show up). A class that hasn't started
+  // yet must not get a first date in the past, so then it moves on to the next week.
+  const editAnchor = (entry: ScheduleEntry, day: string) => {
+    if (day === entry.day) return entry.anchorDate
+    const moved = dateForDayInWeek(getWeekStart(new Date(`${entry.anchorDate}T00:00:00`)), day)
+    const todayD = new Date(); todayD.setHours(0, 0, 0, 0)
+    if (entry.anchorDate >= toISO(todayD)) {
+      while (moved < todayD) moved.setDate(moved.getDate() + 7)
+    }
+    return toISO(moved)
+  }
+
   const firstDateFrom = (day: string) => {
     const date = dateForDayInWeek(weekStart, day)
     const today = new Date(); today.setHours(0, 0, 0, 0)
@@ -339,12 +403,22 @@ export default function Schedule({ schedule, onAdd, onRemove, onRemoveOccurrence
       teacher,
       color: rooms.find(r => r.name === form.room)?.color ?? '#3b82f6',
       recurrence: form.recurrence,
-      anchorDate: editEntry?.anchorDate ?? firstDateFrom(form.days[0]),
+      anchorDate: editEntry ? editAnchor(editEntry, form.days[0]) : firstDateFrom(form.days[0]),
       isOvertime: form.isOvertime,
     }
 
     setRoomError(null)
     if (teacherClash) return // the warning is already shown
+
+    // a recurring class: ask which dates should change (second window)
+    if (editEntry && isRecurringEdit) {
+      const anyChange = timingChanged || form.room !== editEntry.room || form.isOvertime !== editEntry.isOvertime
+      if (!anyChange) { closeModal(); return }
+      const blockedAll = user.role !== 'admin' && started && timingChanged
+      setScope(blockedAll || (started && editDate! > editEntry.anchorDate) ? 'following' : 'all')
+      setScopeDialog({ base, error: null, saving: false })
+      return
+    }
 
     try {
       if (editEntry) {
@@ -356,6 +430,21 @@ export default function Schedule({ schedule, onAdd, onRemove, onRemoveOccurrence
       closeModal()
     } catch (e) {
       setRoomError(e instanceof Error ? e.message : 'Failed to save class')
+    }
+  }
+
+  // second step for a recurring class: save with the chosen dates
+  const saveWithScope = async () => {
+    if (!scopeDialog || !editEntry || !editDate) return
+    const base = scope === 'this'
+      ? { ...scopeDialog.base, anchorDate: thisDate }   // the one-off's date (same week)
+      : scopeDialog.base
+    setScopeDialog({ ...scopeDialog, error: null, saving: true })
+    try {
+      await onEdit({ ...base, id: editEntry.id }, { scope, date: editDate })
+      closeModal()
+    } catch (e) {
+      setScopeDialog({ ...scopeDialog, saving: false, error: e instanceof Error ? e.message : 'Failed to save class' })
     }
   }
 
@@ -470,7 +559,7 @@ export default function Schedule({ schedule, onAdd, onRemove, onRemoveOccurrence
                         date={date}
                         canEdit={canEdit(entry, date)}
                         locked={user.role !== 'admin' && isEditLocked(entry, date, getWeekStart(date), now)} 
-                        onEdit={() => openEdit(entry)}
+                        onEdit={() => openEdit(entry, date)}
                         onDelete={() => setDeleteConfirm({ id: entry.id, date: toISO(date) })}
                       />
                     ))
@@ -649,6 +738,78 @@ export default function Schedule({ schedule, onAdd, onRemove, onRemoveOccurrence
         <ModalFooter onCancel={closeModal} onConfirm={handleSave} confirmLabel={editEntry ? 'Save changes' : 'Add class'} />
       </Modal>
 
+      {/* Recurring class: which dates should change? */}
+      {scopeDialog && editEntry && editDate && (() => {
+        const options: { value: EditScope; label: string; hint?: string; disabled: boolean }[] = [
+          {
+            value: 'this',
+            label: thisDate && thisDate !== editDate
+              ? `Only this date (${formatDay(editDate)} → ${formatDay(thisDate)})`
+              : `Only this date (${formatDay(editDate)})`,
+            hint: form.recurrence !== editEntry.recurrence
+              ? 'Not possible when changing how often the class repeats'
+              : onlyThisDateBlocked ? 'The new date has already passed' : undefined,
+            disabled: onlyThisDateBlocked,
+          },
+          { value: 'following', label: `This and following dates (from ${formatDay(editDate)})`, disabled: false },
+          {
+            value: 'all',
+            label: 'All dates, past ones included',
+            hint: allDatesBlocked ? 'The class already took place — for all dates only the room can be changed' : undefined,
+            disabled: allDatesBlocked,
+          },
+        ]
+        return (
+          <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/35" onClick={() => !scopeDialog.saving && setScopeDialog(null)}>
+            <div className="bg-white rounded-xl border border-gray-100 p-5 w-[340px] max-w-[90vw]" onClick={e => e.stopPropagation()}>
+              <div className="text-[15px] font-medium text-gray-900 mb-1">Edit recurring class</div>
+              <p className="text-[12px] text-gray-500 mb-3">Which dates should change?</p>
+              <div className="flex flex-col gap-1.5">
+                {options.map(o => (
+                  <label
+                    key={o.value}
+                    className={`flex items-start gap-2 px-2.5 py-2 rounded-lg border text-[12px] select-none ${
+                      o.disabled ? 'opacity-50 cursor-not-allowed border-gray-200 text-gray-500'
+                      : scope === o.value ? 'bg-blue-50 border-blue-300 text-blue-800 cursor-pointer'
+                      : 'border-gray-200 text-gray-700 hover:bg-gray-50 cursor-pointer'
+                    }`}
+                  >
+                    <input
+                      type="radio"
+                      name="edit-scope"
+                      checked={scope === o.value}
+                      disabled={o.disabled}
+                      onChange={() => { setScope(o.value); setScopeDialog({ ...scopeDialog, error: null }) }}
+                      className="accent-blue-600 mt-0.5"
+                    />
+                    <span>
+                      {o.label}
+                      {o.hint && <span className="block text-[11px] text-gray-400 mt-0.5">{o.hint}</span>}
+                    </span>
+                  </label>
+                ))}
+              </div>
+              {rewritesPast && (
+                <p className="text-[11px] text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5 mt-2.5">
+                  ⚠ Worked hours of past dates will change.
+                </p>
+              )}
+              {scopeDialog.error && (
+                <div className="flex items-start mt-2.5 gap-2 px-3 py-2.5 rounded-lg bg-red-50 border border-red-200 text-red-700">
+                  <span className="text-[13px] shrink-0">⚠️</span>
+                  <span className="text-[12px] leading-snug">{scopeDialog.error}</span>
+                </div>
+              )}
+              <ModalFooter
+                onCancel={() => setScopeDialog(null)}
+                onConfirm={saveWithScope}
+                confirmLabel={scopeDialog.saving ? 'Saving…' : 'OK'}
+              />
+            </div>
+          </div>
+        )
+      })()}
+
       {/* Delete confirm */}
       {deleteConfirm !== null && (() => {
         const entry       = schedule.find(e => e.id === deleteConfirm.id)
@@ -715,6 +876,7 @@ function EventChip({
 }) {
   const color   = entry.color ?? '#3b82f6'
   const recIcon = entry.recurrence !== 'once'
+  const sub     = substitutionOn(entry, date)
 
   return (
     <div
@@ -741,7 +903,13 @@ function EventChip({
         </div>
         <div className="flex items-center gap-3 mt-0.5 flex-wrap">
           <span className="text-[11px] text-gray-500">📍 {entry.room}</span>
-          <span className="hidden sm:inline text-[11px] text-gray-500">👤 {entry.teacher}</span>
+          {sub ? (
+            <span className="text-[11px] text-blue-600" title={`Substitute for ${entry.teacher}`}>
+              🔁 {sub.teacher} <span className="hidden sm:inline text-blue-400">(for {entry.teacher})</span>
+            </span>
+          ) : (
+            <span className="hidden sm:inline text-[11px] text-gray-500">👤 {entry.teacher}</span>
+          )}
         </div>
       </div>
       {canEdit && (

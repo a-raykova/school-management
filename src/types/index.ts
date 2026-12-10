@@ -49,10 +49,18 @@ export interface ScheduleEntry {
   exceptions?: string[]
   /** true = this whole recurring class is paid via honorarium, not salary */
   isOvertime: boolean
-    /** group this class is for. null only for old classes created before groups existed */
+  /** group this class is for. null only for old classes created before groups existed */
   groupId: number | null
   /** ISO date of the last possible occurrence. null/undefined = no end */
   endDate?: string | null
+  /** substitute teachers of this class's group (date ranges inclusive, ISO dates) */
+  substitutions?: ClassSubstitution[]
+}
+
+export interface ClassSubstitution {
+  from: string    // ISO date
+  to: string      // ISO date
+  teacher: string // substitute's full name
 }
 
 
@@ -122,15 +130,6 @@ export interface TeacherHonorarium {
   total: number | null          // workedOvertimeHours * rate, null if rate not set
 }
 
-// one entry in a room's capacity history
-export interface RoomCapacityChange {
-  id: number
-  oldCapacity: number | null
-  newCapacity: number | null
-  changedBy: string | null
-  createdAt: string // ISO date-time
-}
-
 // a group of children taught together by one teacher
 export interface Group {
   id: number
@@ -139,6 +138,18 @@ export interface Group {
   teacherId: number
   teacherName: string
   isActive: boolean
+  /** current and upcoming substitutions (past ones are in the history) */
+  substitutions: GroupSubstitution[]
+}
+
+// a temporary substitute teacher for a group, e.g. while the regular teacher is sick
+export interface GroupSubstitution {
+  id: number
+  substituteId: number
+  substituteName: string
+  startDate: string // ISO date
+  endDate: string   // ISO date
+  note: string | null
 }
 
 export type GroupChangeAction = 'created' | 'updated' | 'archived' | 'restored'
@@ -149,6 +160,15 @@ export interface GroupChange {
   action: GroupChangeAction
   /** field -> { from, to }, values are already human-readable */
   changes: Record<string, { from: string | number | null; to: string | number | null }>
+  changedBy: string | null
+  createdAt: string // ISO date-time
+}
+
+// one entry in a room's capacity history
+export interface RoomCapacityChange {
+  id: number
+  oldCapacity: number | null
+  newCapacity: number | null
   changedBy: string | null
   createdAt: string // ISO date-time
 }

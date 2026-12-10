@@ -1,3 +1,4 @@
+import { schoolNow } from '@/lib/school-time'
 import { prisma } from '@/lib/prisma'
 
 export async function findTeacherByFullName(fullName: string) {
@@ -17,15 +18,33 @@ export const scheduleInclude = {
   teacher: true,
   room: true,
   exceptions: true,
-  // group classes show the group's current name
-  group: { select: { name: true } },
+  // substitutions travel with every class, so the UI can show who teaches it
+  // on a given day and count worked hours for the right teacher
+  group: {
+    include: {
+      substitutions: {
+        include: { substitute: { select: { firstName: true, lastName: true } } },
+        orderBy: { startDate: 'asc' },
+      },
+    },
+  },
 } as const
 
-// what every group query loads: the teacher's name for the table and the history
-// (a function, so more can be added later without touching the callers)
+/** today (on the school's clock) as a UTC-midnight Date, for comparing with @db.Date columns */
+export function todayDateOnly(): Date {
+  return new Date(`${schoolNow().date}T00:00:00.000Z`)
+}
+
+// a function, so "today" is evaluated on every request, not once at server start
 export function groupInclude() {
   return {
     teacher: { select: { firstName: true, lastName: true } },
+    substitutions: {
+      // current and upcoming only; past substitutions are in the group's history
+      where: { endDate: { gte: todayDateOnly() } },
+      include: { substitute: { select: { firstName: true, lastName: true } } },
+      orderBy: { startDate: 'asc' as const },
+    },
   } as const
 }
 

@@ -4,11 +4,15 @@ import { requireAdmin } from '@/lib/require-admin'
 import { groupInclude } from '@/lib/db-helpers'
 import { toGroup } from '@/lib/mappers'
 import { archiveOrDeleteIfUsed } from '@/lib/archive-or-delete'
+import { findTeacherClashForHandover } from '@/lib/schedule-service'
 import {
   type GroupBody,
   type GroupChanges,
   findActiveTeacher,
+  formatDateRange,
+  isISODate,
   isUniqueViolation,
+  moveGroupClasses,
   teacherLabel,
   validateGroupBody,
 } from '@/lib/group-service'
@@ -30,8 +34,11 @@ export async function PATCH(request: Request, context: RouteContext) {
   const groupId = parseId(params.id)
   if (!groupId) return jsonError('Invalid group id')
 
-  const body = await parseJsonBody<GroupBody>(request)
+  const body = await parseJsonBody<GroupBody & { moveClassesFrom?: string }>(request)
   if (!body) return jsonError('Invalid group payload')
+  if (body.moveClassesFrom !== undefined && !isISODate(body.moveClassesFrom)) {
+    return jsonError('Invalid date for moving the classes')
+  }
 
   const validationError = validateGroupBody(body, { requireAll: false })
   if (validationError) return jsonError(validationError)
@@ -55,9 +62,18 @@ export async function PATCH(request: Request, context: RouteContext) {
     changes.teacher = { from: teacherLabel(existing.teacher), to: teacherLabel(teacher) }
   }
 
+  // permanent teacher change: also hand over the group's existing classes from this date on
+  const moveFrom = data.teacherId !== undefined ? body.moveClassesFrom : undefined
+
   if (body.studentCount !== undefined && body.studentCount !== existing.studentCount) {
     data.studentCount = body.studentCount
     changes.studentCount = { from: existing.studentCount, to: body.studentCount }
+  }
+
+  // the new teacher must be free at the times of the classes they take over
+  if (moveFrom && changes.teacher) {
+    const clash = await findTeacherClashForHandover(groupId, String(changes.teacher.to), moveFrom)
+    if (clash) return jsonError(clash, 409)
   }
 
   const statusChanged = body.isActive !== undefined && body.isActive !== existing.isActive
@@ -70,6 +86,14 @@ export async function PATCH(request: Request, context: RouteContext) {
 
   try {
     const updated = await prisma.$transaction(async (tx) => {
+      if (moveFrom && data.teacherId !== undefined) {
+        const moved = await moveGroupClasses(tx, groupId, data.teacherId, moveFrom)
+        changes.classesMoved = {
+          from: null,
+          to: `${moved} class${moved === 1 ? '' : 'es'} from ${formatDateRange(moveFrom, moveFrom)}`,
+        }
+      }
+
       const row = await tx.group.update({ where: { id: groupId }, data, include: groupInclude() })
 
       if (Object.keys(changes).length > 0) {

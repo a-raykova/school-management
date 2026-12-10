@@ -3,7 +3,7 @@ import { jsonError, jsonOk, parseJsonBody } from '@/lib/api-response'
 import { scheduleInclude } from '@/lib/db-helpers'
 import { toScheduleEntry } from '@/lib/mappers'
 import { createCancellationAnnouncement } from '@/lib/schedule-service'
-import { entryOccursInWeek, getWeekStart, parseISODate } from '@/utils/schedule'
+import { entryOccursInWeek, getWeekStart, parseISODate, teacherOn } from '@/utils/schedule'
 import { ALL_DAYS } from '@/constants'
 import { schoolNow, timeToMinutes } from '@/lib/school-time'
 import { requireAuth } from '@/lib/require-auth'
@@ -64,8 +64,9 @@ export async function POST(request: Request, context: RouteContext) {
     },
   })
 
+  // if a substitute teaches that day, they're the one to notify
   await createCancellationAnnouncement(
-    entry,
+    { ...entry, teacher: teacherOn(entry, parseISODate(body.date)) },
     body.date,
     dbUser.id,
     dbUser.role,
